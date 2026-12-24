@@ -1,0 +1,155 @@
+import AppKit
+import ApplicationServices
+
+@MainActor final class Agent: ObservableObject {
+    enum Phase { case idle, listening, working }
+    struct Approval: Identifiable {
+        let id: String, tool: String, input: [String: Any]
+        var why: String { input["description"] as? String ?? "Use \(tool)" }
+        var detail: String { input["command"] as? String ?? input["file_path"] as? String ?? "\(input)" }
+    }
+
+    @Published var phase = Phase.idle
+    @Published var heard = ""
+    @Published var reply = ""
+    @Published var step = ""
+    @Published var problem = ""
+    @Published var approvals: [Approval] = []
+    @Published var canControl = AXIsProcessTrusted()
+    @Published var canSee = CGPreflightScreenCaptureAccess()
+    @Published var speaks = UserDefaults.standard.object(forKey: "speaks") as? Bool ?? true {
+        didSet { UserDefaults.standard.set(speaks, forKey: "speaks"); if !speaks { voice.stopSpeaking() } }
+    }
+    @Published var keepsListening = UserDefaults.standard.bool(forKey: "keepsListening") {
+        didSet { UserDefaults.standard.set(keepsListening, forKey: "keepsListening") }
+    }
+
+    /// Lets the window give up keyboard focus so typed keys reach the user's app.
+    var onWork: (() -> Void)?
+    private let engine = Engine()
+    private let voice = Voice()
+    private var allowAll = false
+    private var stopping = false
+    private var turn = 0
+
+    init() {
+        engine.onEvent = { [weak self] in self?.handle($0) }
+        voice.onPartial = { [weak self] in self?.heard = $0 }
+        voice.onFinal = { [weak self] text in
+            guard let self else { return }
+            self.phase = .idle
+            if !text.isEmpty { self.run(text) }
+        }
+        voice.onProblem = { [weak self] in self?.phase = .idle; self?.problem = $0 }
+        voice.onSpoken = { [weak self] in self?.continueListening() }
+        engine.start()
+    }
+
+    /// The talk button and the hotkey.
+    func toggle() {
+        switch phase {
+        case .idle: listen()
+        case .listening: voice.finish()
+        case .working: stop()
+        }
+    }
+
+    func listen() {
+        guard phase == .idle else { return }
+        heard = ""; reply = ""; problem = ""; step = ""
+        phase = .listening
+        voice.listen()
+    }
+
+    func run(_ text: String) {
+        guard phase != .working else { return }
+        voice.cancel(); voice.stopSpeaking()
+        turn += 1
+        heard = text; reply = ""; problem = ""; step = ""
+        allowAll = false; stopping = false
+        phase = .working
+        onWork?()
+        let front = NSWorkspace.shared.frontmostApplication
+        try? "\(front?.processIdentifier ?? 0)".write(to: Engine.target, atomically: true, encoding: .utf8)
+        engine.ask("[Front app: \(front?.localizedName ?? "none")]\n\(text)")
+    }
+
+    func stop() {
+        voice.cancel(); voice.stopSpeaking()
+        guard phase == .working else { phase = .idle; return }
+        stopping = true
+        approvals.forEach { engine.answer(id: $0.id, input: $0.input, allow: false) }
+        approvals = []
+        engine.interrupt()
+        let mine = turn
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
+            guard self.turn == mine, self.phase == .working else { return }
+            self.reset()
+            self.reply = "Stopped."
+        }
+    }
+
+    /// New conversation, or recovery from a stuck one.
+    func reset() {
+        voice.cancel(); voice.stopSpeaking()
+        turn += 1
+        engine.shutdown()
+        approvals = []; heard = ""; reply = ""; step = ""; problem = ""
+        phase = .idle
+        engine.start()
+    }
+
+    func quit() { voice.cancel(); engine.shutdown() }
+
+    func decide(_ a: Approval, allow: Bool, restOfTask: Bool = false) {
+        approvals.removeAll { $0.id == a.id }
+        engine.answer(id: a.id, input: a.input, allow: allow)
+        guard allow, restOfTask else { return }
+        allowAll = true
+        approvals.forEach { engine.answer(id: $0.id, input: $0.input, allow: true) }
+        approvals = []
+    }
+
+    func refreshPermissions() {
+        let control = AXIsProcessTrusted(), see = CGPreflightScreenCaptureAccess()
+        if control != canControl { canControl = control }
+        if see != canSee { canSee = see }
+    }
+
+    func requestControl() {
+        AXIsProcessTrustedWithOptions(["AXTrustedCheckOptionPrompt": true] as CFDictionary)
+    }
+
+    func requestSight() { CGRequestScreenCaptureAccess() }
+
+    private func handle(_ event: Engine.Event) {
+        switch event {
+        case .messageStart: reply = ""
+        case .text(let t): if !stopping { reply += t }
+        case .tool(let name): step = name
+        case .approval(let id, let tool, let input):
+            if stopping { engine.answer(id: id, input: input, allow: false) }
+            else if allowAll { engine.answer(id: id, input: input, allow: true) }
+            else { approvals.append(Approval(id: id, tool: tool, input: input)) }
+        case .approvalCancelled(let id): approvals.removeAll { $0.id == id }
+        case .finished(let text, let isError):
+            guard phase == .working else { return }
+            phase = .idle; step = ""; approvals = []; allowAll = false
+            if stopping { reply = "Stopped."; return }
+            if isError {
+                reply = ""
+                problem = text.isEmpty ? "Claude Code couldn't finish that." : text
+                return
+            }
+            reply = text
+            if speaks, !text.isEmpty { voice.speak(text) } else { continueListening() }
+        case .exited(let why):
+            phase = .idle; step = ""; approvals = []
+            problem = why
+        }
+    }
+
+    private func continueListening() {
+        if keepsListening, phase == .idle, problem.isEmpty { listen() }
+    }
+}
