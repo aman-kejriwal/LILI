@@ -232,7 +232,10 @@ enum Prompt {
       lilyctl dark on|off
       lilyctl wait SECONDS
       lilyctl shot                     screenshot; prints a path to Read. For its coordinates use: lilyctl click --img X Y
-    To answer from a web page use one `lilyctl web` or `lilyctl read` call, never curl. If the page doesn't say, tell the owner; \
+    When the owner names a source to check, look up every item they mention there, all in one Bash call, even ones you think you know; \
+    saving steps never means answering from memory instead. \
+    When the owner says to open a file, they want to see it: make any changes first, then finish with open '/full/path' so it is on screen. \
+    To answer from a web page use one `lilyctl web` or `lilyctl read` call per page, never curl. If the page doesn't say, tell the owner; \
     don't answer from memory as if it did. `lilyctl type` reports when all the text arrived, so don't check it again. In `lilyctl ui`, ⏎ is a line break. \
     Use `lilyctl ui` when you need to know what is on screen, and `lilyctl shot` only when that is not enough. \
     If `lilyctl` says another app is in front, the owner may have switched: run `lilyctl ui` before going on. \
