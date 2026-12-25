@@ -31,9 +31,10 @@ final class Panel: NSPanel {
         show()
 
         agent.onWork = { [weak self] in
-            guard let self, self.panel.isKeyWindow else { return }
+            guard let self, self.panel.isKeyWindow else { return false }
             self.panel.orderOut(nil)
             self.panel.orderFrontRegardless()
+            return true
         }
 
         item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)

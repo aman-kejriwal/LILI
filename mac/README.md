@@ -1,6 +1,7 @@
 # Lily for Mac
 
 Say or type a command; Lily carries it out. Claude Code does the thinking, using its fastest model (Haiku, low effort).
+Simple commands skip Claude and run at once: opening apps, volume, mute, next track, dark mode, new tab, scrolling, web searches.
 
     ./build.sh && open build/Lily.app
 
@@ -16,6 +17,8 @@ Needs Claude Code (signed in) and Apple's Command Line Tools.
 | Part | Job |
 | --- | --- |
 | `App/Engine.swift` | Keeps one `claude -p` process warm. The model and instructions are here. |
+| `App/Instant.swift` | Recognises the simple commands that run without Claude. Anything it is unsure of goes to Claude. |
+| `App/InstantRunner.swift` | Runs them, and hands over to Claude if a step fails. |
 | `App/Policy.swift` | Which commands run at once and which show an Allow card. It is an allowlist. |
 | `App/Voice.swift` | Apple speech recognition and spoken replies. |
 | `Helper/main.swift` | `lilyctl`, the command Claude uses to open apps, read the window, click and type. |

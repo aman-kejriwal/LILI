@@ -202,12 +202,13 @@ enum Prompt {
       lilyctl scroll up|down [amount]
       lilyctl drag X1 Y1 X2 Y2
       lilyctl media play|next|previous
-      lilyctl volume 0-100|mute|unmute
+      lilyctl volume 0-100|up|down|mute|unmute
       lilyctl dark on|off
       lilyctl wait SECONDS
       lilyctl shot                     screenshot; prints a path to Read. For its coordinates use: lilyctl click --img X Y
     Use `lilyctl ui` when you need to know what is on screen, and `lilyctl shot` only when that is not enough. \
     If `lilyctl` says another app is in front, the owner may have switched: run `lilyctl ui` before going on. \
+    When you will need to see the result of an action, end the same call with && lilyctl ui instead of making a second call. \
     Put text in single quotes. Avoid $, redirection and subshells in commands: those need the owner's click. \
     Other shell commands and osascript work too, but usually need that click, so use them only when `lilyctl` can't do the job.
 

@@ -228,8 +228,9 @@ case "open":
     try? p.run(); p.waitUntilExit()
     if p.terminationStatus != 0 { fail("Could not open \(name).") }
     let want = name.lowercased().replacingOccurrences(of: ".app", with: "")
-    for _ in 0..<50 {
-        RunLoop.current.run(until: Date().addingTimeInterval(0.1))
+    let deadline = Date().addingTimeInterval(5)
+    while Date() < deadline {
+        RunLoop.current.run(until: Date().addingTimeInterval(0.02))
         if let app = NSWorkspace.shared.frontmostApplication, app.isFinishedLaunching,
            (app.localizedName ?? "").lowercased().contains(want) || app.bundleURL?.lastPathComponent.lowercased().hasPrefix(want) == true {
             setTarget(app)
@@ -241,7 +242,9 @@ case "open":
 case "ui":
     needControl()
     var r = collect()
-    if r.nodes.count < 12 { usleep(500_000); r = collect() }
+    // A sparse window may still be loading: look again as it fills in.
+    let settle = Date().addingTimeInterval(0.6)
+    while r.nodes.count < 12, Date() < settle { usleep(100_000); r = collect() }
     setTarget(r.app)
     print("App: \(r.app.localizedName ?? "?")  Window: \(r.title)")
     for n in r.nodes {
@@ -253,15 +256,18 @@ case "ui":
 case "press":
     needTarget()
     guard let want = args.first?.lowercased(), !want.isEmpty else { fail("lilyctl press 'Label'") }
-    let (_, root) = frontWindow()
     var exact: Node?, partial: Node?
-    walk(root) { n in
+    func look() { walk(frontWindow().root) { n in
         guard n.enabled, !n.frame.isEmpty, controls.contains(n.role) || n.role == "AXStaticText" else { return true }
         let label = (n.label.isEmpty ? n.value : n.label).lowercased()
         if label == want { exact = n; return false }
         if partial == nil, label.contains(want), label.count < want.count + 40 { partial = n }
         return true
-    }
+    } }
+    look()
+    // The control may still be appearing, for example just after `open`.
+    let giveUp = Date().addingTimeInterval(0.8)
+    while exact == nil, partial == nil, Date() < giveUp { usleep(100_000); needTarget(); look() }
     guard let n = exact ?? partial else { fail("No control labelled \"\(want)\" in the front window. Try lilyctl ui.") }
     let label = n.label.isEmpty ? n.value : n.label
     if isRisky(label) { requireConfirmation("pressing \"\(label)\"") }
@@ -360,6 +366,8 @@ case "volume":
     switch args.first {
     case "mute": script("set volume with output muted")
     case "unmute": script("set volume without output muted")
+    case "up", "down":
+        script("set volume output volume ((output volume of (get volume settings)) \(args.first == "up" ? "+" : "-") 12)")
     default: script("set volume output volume \(Int(min(max(number(0), 0), 100)))")
     }
 

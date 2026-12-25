@@ -66,7 +66,7 @@
                 if let text, !text.isEmpty {
                     self.heard = text
                     self.onPartial?(text)
-                    self.wait(1.2)
+                    self.wait(Self.pause(after: text))
                 }
                 if final { self.finish() } else if let failure {
                     if self.heard.isEmpty { self.cancel(); self.onProblem?("Couldn't hear that. \(failure)") } else { self.finish() }
@@ -75,6 +75,15 @@
         }
         wait(7)
     }
+
+    /// How long a silence means "done": short for a complete simple command, long when the sentence is clearly unfinished.
+    static func pause(after text: String) -> Double {
+        if Instant.parse(text) != nil { return 0.6 }
+        let last = text.lowercased().split(separator: " ").last.map(String.init) ?? ""
+        return unfinished.contains(last) ? 1.6 : 1.0
+    }
+    private static let unfinished: Set<String> = ["and", "then", "to", "the", "a", "an", "for", "with", "in", "on", "of", "my", "or", "but",
+                                                  "called", "saying", "um", "uh"]
 
     /// Ends the utterance after a pause.
     private func wait(_ seconds: Double) {

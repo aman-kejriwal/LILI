@@ -25,9 +25,14 @@ import ApplicationServices
     }
 
     /// Lets the window give up keyboard focus so typed keys reach the user's app.
-    var onWork: (() -> Void)?
+    /// Returns whether it had focus to give up.
+    var onWork: (() -> Bool)?
     private let engine = Engine()
     private let voice = Voice()
+    private let instant = InstantRunner()
+    private var instantRunning = false
+    /// Instant commands Claude hasn't heard about, so "now close it" still makes sense to it.
+    private var untold: [String] = []
     private var allowAll = false
     private var stopping = false
     private var turn = 0
@@ -68,15 +73,43 @@ import ApplicationServices
         heard = text; reply = ""; problem = ""; step = ""
         allowAll = false; stopping = false
         phase = .working
-        onWork?()
+        let hadFocus = onWork?() ?? false
         let front = NSWorkspace.shared.frontmostApplication
         try? "\(front?.processIdentifier ?? 0)".write(to: Engine.target, atomically: true, encoding: .utf8)
-        engine.ask("[Front app: \(front?.localizedName ?? "none")]\n\(text)")
+        guard let command = Instant.parse(text) else { askClaude(text); return }
+        instantRunning = true
+        let mine = turn
+        // Give keyboard focus a moment to return to the user's app.
+        DispatchQueue.main.asyncAfter(deadline: .now() + (hadFocus ? 0.1 : 0)) {
+            guard self.turn == mine, self.instantRunning else { return }
+            self.instant.start(command) { completed, failure in
+                self.instantRunning = false
+                self.untold += command.steps.prefix(completed).map(\.done)
+                if let failure {
+                    self.askClaude(text, note: "Lily tried this itself; the next step failed: \(failure.prefix(300))")
+                } else {
+                    self.handle(.finished(text: command.reply, isError: false))
+                }
+            }
+        }
+    }
+
+    private func askClaude(_ text: String, note: String? = nil) {
+        var lines = ["[Front app: \(NSWorkspace.shared.frontmostApplication?.localizedName ?? "none")]"]
+        if !untold.isEmpty { lines.append("[Already done, don't repeat: \(untold.suffix(10).joined(separator: "; "))]") }
+        if let note { lines.append("[\(note)]") }
+        untold = []
+        engine.ask((lines + [text]).joined(separator: "\n"))
     }
 
     func stop() {
         voice.cancel(); voice.stopSpeaking()
         guard phase == .working else { phase = .idle; return }
+        if instantRunning {
+            instant.cancel(); instantRunning = false
+            phase = .idle; reply = "Stopped."
+            return
+        }
         stopping = true
         approvals.forEach { engine.answer(id: $0.id, input: $0.input, allow: false) }
         approvals = []
@@ -93,13 +126,14 @@ import ApplicationServices
     func reset() {
         voice.cancel(); voice.stopSpeaking()
         turn += 1
+        instant.cancel(); instantRunning = false; untold = []
         engine.shutdown()
         approvals = []; heard = ""; reply = ""; step = ""; problem = ""
         phase = .idle
         engine.start()
     }
 
-    func quit() { voice.cancel(); engine.shutdown() }
+    func quit() { voice.cancel(); instant.cancel(); engine.shutdown() }
 
     func decide(_ a: Approval, allow: Bool, restOfTask: Bool = false) {
         approvals.removeAll { $0.id == a.id }
@@ -144,6 +178,7 @@ import ApplicationServices
             reply = text
             if speaks, !text.isEmpty { voice.speak(text) } else { continueListening() }
         case .exited(let why):
+            if instantRunning { return } // Claude restarts on the next request that needs it.
             phase = .idle; step = ""; approvals = []
             problem = why
         }
