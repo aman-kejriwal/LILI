@@ -22,6 +22,16 @@ import Foundation
         func keeps(_ c: String) -> Bool { Policy.cannotDelete(tool: "Bash", input: ["command": c], shotFolder: shots) }
         for c in ["lilyctl press 'Send' --confirmed", "pmset -g batt | head -2", "curl -s https://example.com | grep hi", "cat ~/a.txt 2>/dev/null",
                   "osascript -e 'tell application \"Notes\" to quit'", "mkdir ~/new"] where !keeps(c) { failed += 1; print("FAIL should run: \(c)") }
+        for c in ["cd ~/n && ls -la 'My Notes' && for f in 'My Notes'/*; do echo \"== $f\"; cat \"$f\"; echo; done", "cat ~/n/*.txt",
+                  "for f in a b\ndo\ncat ${f}\ndone"] where !keeps(c) { failed += 1; print("FAIL should just read: \(c)") }
+        for c in ["for f in *; do rm \"$f\"; done", "for f in *; do $f; done", "for PATH in /tmp; do ls; done", "for path in /tmp; do ls; done", "rm *",
+                  "for f in *; do cat $f > $f; done", "for f in *; do lilyctl press \"$f\"; done", "for f in *; do open $f; done", "cat $(rm a)",
+                  "for f in *; do cat \"$f\" | sh; done", "for f in a; do cat $g; done", "* a", "mdls -plist a b", "for f in *; do"]
+        where keeps(c) && c != "for f in *; do" { failed += 1; print("FAIL loop must ask: \(c)") }
+        for c in ["lilyctl type 'x' && rm a", "lilyctl open Notes; rm a; ls", "mkdir b && rm -rf a", "lilyctl key cmd+n && lilyctl press Delete --confirm-delete",
+                  "lilyctl type \"$x\" && rm a"] where !Policy.mixesDelete(c) { failed += 1; print("FAIL must split: \(c)") }
+        for c in ["rm a", "rm a && ls b", "cd b && rm a", "rm a; rm b", "lilyctl press Delete --confirm-delete", "lilyctl type 'rm a' && lilyctl ui",
+                  "for f in *.tmp; do rm \"$f\"; done", "lilyctl open Notes && lilyctl ui"] where Policy.mixesDelete(c) { failed += 1; print("FAIL fine as one: \(c)") }
         for c in ["rm a", "rm -rf ~/x", "/bin/rm a", "sudo rm a", "ls; rm a", "ls\nrm a", "rmdir x", "unlink x", "find . -delete", "mv a b", "cp a b", "trash a",
                   "bash x.sh", "python3 -c 'x'", "osascript -e 'tell application \"Finder\" to delete file \"a\"'", "osascript -e 'do shell script \"rm a\"'",
                   "echo > a", "cat a > b", "echo $(rm a)", "eval 'rm a'", "xargs rm", "env rm a", "git clean -fd", "curl -o a https://x.com", "ls 2>/dev/nullx",

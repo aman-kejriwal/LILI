@@ -28,11 +28,50 @@ enum Policy {
         guard tool == "Bash", input["dangerouslyDisableSandbox"] as? Bool != true, let command = input["command"] as? String else { return false }
         // Throwing error messages away is common and harmless.
         let plain = command.replacingOccurrences(of: #"(?<= )2>(/dev/null|&1)(?=$|[ ;|\n])"#, with: "", options: .regularExpression)
+        if onlyReads(plain) { return true }
         guard let parts = split(plain), !parts.isEmpty else { return false }
         return parts.allSatisfy { isSafe(words: $0) || cannotDelete(words: $0) }
     }
 
-    private static let keepsFiles: Set<String> = ["cat", "head", "tail", "grep", "wc", "cut", "tr", "stat", "mdls", "which", "ps", "cd", "mkdir", "touch"]
+    // None of these can write a file, whatever arguments they get.
+    private static let readers: Set<String> = ["cat", "head", "tail", "grep", "wc", "ls", "echo", "stat", "cd"]
+
+    /// Allows `for f in folder/*; do cat "$f"; done`. A `*` or `$f` could stand for anything, so only readers may use them.
+    private static func onlyReads(_ command: String) -> Bool {
+        var text = command
+        // Named here because assigning some variables, such as PATH, changes which program runs.
+        for name in ["f", "file", "i", "x", "n", "note", "item", "name"] where text.range(of: "\\bfor \(name) in ", options: .regularExpression) != nil {
+            text = text.replacingOccurrences(of: "\\$(\\{\(name)\\}|\(name)(?![A-Za-z0-9_]))", with: "ANY", options: .regularExpression)
+        }
+        text = text.replacingOccurrences(of: "*", with: "ANY")
+        guard let parts = split(text), !parts.isEmpty else { return false }
+        return parts.allSatisfy { part in
+            if part[0] == "for" { return part.count > 3 && part[1].allSatisfy(\.isLowercase) && part[2] == "in"
+                && ["f", "file", "i", "x", "n", "note", "item", "name"].contains(part[1]) }
+            if part == ["done"] || part == ["do"] { return true }
+            return readers.contains(part[0] == "do" ? part[1] : part[0])
+        }
+    }
+
+    /// Whether a command deletes something and also does other work. One card would then cover both,
+    /// so declining the delete would lose the work, and allowing the work would allow the delete.
+    static func mixesDelete(_ command: String) -> Bool {
+        let removers: Set<String> = ["rm", "/bin/rm", "rmdir", "unlink", "trash", "srm", "shred"]
+        guard let parts = split(command) else {
+            return command.range(of: #"\b(rm|rmdir|unlink|trash|srm|shred)\s|--confirm-delete"#, options: .regularExpression) != nil
+                && command.range(of: #"\b(lilyctl (?!ui|read|wait)[a-z]+ .*(&&|;|\n|\|)|(open|osascript|mkdir|mv|cp|touch|curl) )"#, options: .regularExpression) != nil
+        }
+        func deletes(_ p: [String]) -> Bool {
+            removers.contains(p[0]) || p[0] == "sudo" && p.count > 1 && removers.contains(p[1]) || p[0] == "lilyctl" && p.contains("--confirm-delete")
+                || p[0] == "find" && p.contains("-delete")
+        }
+        func onlyLooks(_ p: [String]) -> Bool {
+            readers.contains(p[0]) || ["true", "sleep"].contains(p[0]) || p[0] == "lilyctl" && p.count > 1 && ["ui", "read", "wait"].contains(p[1])
+        }
+        return parts.contains(where: deletes) && !parts.allSatisfy { deletes($0) || onlyLooks($0) }
+    }
+
+    private static let keepsFiles: Set<String> = ["cat", "head", "tail", "grep", "wc", "cut", "tr", "stat", "which", "ps", "cd", "mkdir", "touch"]
     private static let documents: Set<String> = ["pdf", "txt", "md", "csv", "png", "jpg", "jpeg", "heic", "gif", "mp3", "m4a", "mp4", "mov",
                                                  "doc", "docx", "xls", "xlsx", "ppt", "pptx", "pages", "numbers", "key"]
 

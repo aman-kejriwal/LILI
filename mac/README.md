@@ -27,6 +27,7 @@ Needs Claude Code (signed in) and Apple's Command Line Tools.
 
 At launch Lily asks whether to finish tasks without asking. If you allow it, Allow cards stop until you quit Lily, except for
 anything that might delete or overwrite files: those always need a click, as do scripts and commands Lily doesn't recognise.
+A delete bundled with other work is sent back to Claude to split up, so one card never covers both.
 
 Shell commands outside a short safe list always ask. Clicks on labels such as Send, Buy or Delete, Return in chat apps, and typing
 into terminals ask too. So do delete keys outside a text box and drags to the Trash. Unlabelled or unusually named buttons do not. Window text and
