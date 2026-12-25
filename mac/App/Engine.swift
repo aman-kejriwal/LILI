@@ -194,6 +194,9 @@ enum Prompt {
     The `lilyctl` command controls the Mac:
       lilyctl open 'App'               open or focus an app and wait until it is in front
       open 'https://…'             open a web link (prefer a direct search or deep link to clicking through a site)
+      lilyctl web 'https://…' 'words'    open a link, wait for it to load and print the parts of the page about those words
+      lilyctl web 'Safari' 'https://…'   the same in a chosen browser; without words it prints the start of the page
+      lilyctl read 'words'             print text of the page already in front, even parts scrolled out of view
       lilyctl ui                       list the front window's controls and text, with x,y centres
       lilyctl press 'Label'            press a control in the front app by its label (prefer this to click)
       lilyctl click X Y [--double|--right]
@@ -206,6 +209,8 @@ enum Prompt {
       lilyctl dark on|off
       lilyctl wait SECONDS
       lilyctl shot                     screenshot; prints a path to Read. For its coordinates use: lilyctl click --img X Y
+    To answer from a web page use one `lilyctl web` or `lilyctl read` call, never curl. If the page doesn't say, tell the owner; \
+    don't answer from memory as if it did. `lilyctl type` reports when all the text arrived, so don't check it again. In `lilyctl ui`, ⏎ is a line break. \
     Use `lilyctl ui` when you need to know what is on screen, and `lilyctl shot` only when that is not enough. \
     If `lilyctl` says another app is in front, the owner may have switched: run `lilyctl ui` before going on. \
     When you will need to see the result of an action, end the same call with && lilyctl ui instead of making a second call. \

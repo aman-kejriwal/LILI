@@ -21,7 +21,7 @@ Needs Claude Code (signed in) and Apple's Command Line Tools.
 | `App/InstantRunner.swift` | Runs them, and hands over to Claude if a step fails. |
 | `App/Policy.swift` | Which commands run at once and which show an Allow card. It is an allowlist. |
 | `App/Voice.swift` | Apple speech recognition and spoken replies. |
-| `Helper/main.swift` | `lilyctl`, the command Claude uses to open apps, read the window, click and type. |
+| `Helper/main.swift` | `lilyctl`, the command Claude uses to open apps, read windows and web pages, click and type. |
 
 ## Limits of the safety checks
 

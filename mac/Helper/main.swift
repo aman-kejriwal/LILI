@@ -135,7 +135,8 @@ func read(_ e: AXUIElement) -> Node? {
     if CFGetTypeID(v[4]) == AXValueGetTypeID() { AXValueGetValue(v[4] as! AXValue, .cgPoint, &p) }
     if CFGetTypeID(v[5]) == AXValueGetTypeID() { AXValueGetValue(v[5] as! AXValue, .cgSize, &s) }
     let secure = text(10) == kAXSecureTextFieldSubrole
-    let value = secure ? "(password)" : (v[3] as? NSNumber).map { "\($0)" } ?? text(3)
+    let written = text(0) == "AXTextArea" ? (v[3] as? String ?? "") : text(3) // Line breaks matter in documents.
+    let value = secure ? "(password)" : (v[3] as? NSNumber).map { "\($0)" } ?? written
     let label = [1, 2, 8, 9].map(text).first { !$0.isEmpty } ?? ""
     return Node(element: e, role: text(0), label: label, value: value, frame: CGRect(origin: p, size: s),
                 enabled: (v[6] as? Bool) ?? true, children: v[7] as? [AXUIElement] ?? [])
@@ -163,7 +164,7 @@ func frontWindow() -> (app: NSRunningApplication, root: AXUIElement) {
 }
 
 /// Visits on-screen nodes, nearest the root first, within a time budget.
-func walk(_ root: AXUIElement, seconds: Double = 2.5, _ visit: (Node) -> Bool) {
+func walk(_ root: AXUIElement, seconds: Double = 2.5, into: (Node) -> Bool = { _ in true }, _ visit: (Node) -> Bool) {
     let deadline = Date().addingTimeInterval(seconds)
     guard let top = read(root) else { return }
     let bounds = top.frame.isEmpty ? CGRect.infinite : top.frame
@@ -171,6 +172,7 @@ func walk(_ root: AXUIElement, seconds: Double = 2.5, _ visit: (Node) -> Bool) {
     while i < queue.count, Date() < deadline {
         let n = queue[i]; i += 1
         if !visit(n) { return }
+        if !into(n) { continue }
         for c in n.children.prefix(300) {
             guard let child = read(c), child.role != "AXMenuBar" else { continue }
             if child.frame.isEmpty || child.frame.intersects(bounds) { queue.append(child) }
@@ -238,6 +240,137 @@ func press(_ code: Int, _ flags: CGEventFlags = []) {
     }
 }
 
+func send(_ text: String) {
+    for (i, line) in text.components(separatedBy: "\n").enumerated() {
+        if i > 0 { press(kVK_Return) }
+        var chunk: [UniChar] = []
+        func flush() {
+            guard !chunk.isEmpty else { return }
+            for down in [true, false] {
+                let e = CGEvent(keyboardEventSource: nil, virtualKey: 0, keyDown: down)
+                e?.flags = []
+                e?.keyboardSetUnicodeString(stringLength: chunk.count, unicodeString: chunk)
+                post(e)
+            }
+            chunk = []
+        }
+        for ch in line { // Whole characters, so emoji are never cut in half.
+            if chunk.count + ch.utf16.count > 16 { flush() }
+            chunk += Array(ch.utf16)
+        }
+        flush()
+    }
+}
+
+/// What a text box holds and where its cursor is.
+struct Field {
+    let role: String, value: String, head: String, tail: String
+    func with(_ typed: String) -> String { head + typed + tail }
+    /// What is left to type if only the end of `typed` is missing; nil if anything else is different.
+    func missing(of typed: String, in now: String) -> String? {
+        guard now.count >= head.count + tail.count, now.hasPrefix(head), now.hasSuffix(tail) else { return nil }
+        let landed = String(now.dropFirst(head.count).dropLast(tail.count))
+        return landed != typed && typed.hasPrefix(landed) ? String(typed.dropFirst(landed.count)) : nil
+    }
+}
+
+func focusedText() -> Field? {
+    let app = AXUIElementCreateApplication(frontApp().processIdentifier)
+    AXUIElementSetMessagingTimeout(app, 1)
+    guard let f = attribute(app, kAXFocusedUIElementAttribute) else { return nil }
+    let e = f as! AXUIElement
+    guard let role = attribute(e, kAXRoleAttribute) as? String, ["AXTextArea", "AXTextField", "AXComboBox", "AXSearchField"].contains(role),
+          let value = attribute(e, kAXValueAttribute) as? String,
+          let r = attribute(e, kAXSelectedTextRangeAttribute), CFGetTypeID(r) == AXValueGetTypeID() else { return nil }
+    var range = CFRange()
+    AXValueGetValue(r as! AXValue, .cfRange, &range)
+    let all = value as NSString
+    guard range.location >= 0, range.length >= 0, range.location + range.length <= all.length else { return nil }
+    return Field(role: role, value: value, head: all.substring(to: range.location), tail: all.substring(from: range.location + range.length))
+}
+
+// MARK: Reading pages
+
+/// The page itself: browsers also build side panels and new-tab footers out of web areas.
+func webArea(_ root: AXUIElement) -> AXUIElement? {
+    var best: AXUIElement?, size: CGFloat = 0
+    walk(root, seconds: 1.5, into: { $0.role != "AXWebArea" }) { n in
+        if n.role == "AXWebArea" {
+            let real = ["http", "https", "file"].contains(URL(string: address(n.element))?.scheme ?? "")
+            let area = max(n.frame.width * n.frame.height, 1) * (real ? 1000 : 1)
+            if area > size { best = n.element; size = area }
+        }
+        return true
+    }
+    return best
+}
+
+/// All the text of a web page in one request, on screen or not.
+func pageText(_ web: AXUIElement) -> String {
+    var range: AnyObject?, text: AnyObject?
+    guard AXUIElementCopyParameterizedAttributeValue(web, "AXTextMarkerRangeForUIElement" as CFString, web, &range) == .success, let range,
+          AXUIElementCopyParameterizedAttributeValue(web, "AXStringForTextMarkerRange" as CFString, range, &text) == .success else { return "" }
+    return text as? String ?? ""
+}
+
+func address(_ web: AXUIElement) -> String { (attribute(web, "AXURL") as? URL)?.absoluteString ?? "" }
+
+/// The start of the text plus the paragraphs that best match `words`, or just a longer start.
+func excerpt(_ text: String, _ words: String) -> String {
+    let lines = text.components(separatedBy: .newlines).map { $0.replacingOccurrences(of: "\u{FFFC}", with: "").trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+    // Matching on the first letters lets "started" find "start".
+    let stems = Set(words.lowercased().components(separatedBy: CharacterSet.alphanumerics.inverted).filter { $0.count > 2 }.map { String($0.prefix(5)) })
+    let whole = lines.joined(separator: "\n")
+    if stems.isEmpty || whole.count < 6000 { return String(whole.prefix(6000)) + (whole.count > 6000 ? "\n(more: add words to find)" : "") }
+    let lower = lines.map { $0.lowercased() }
+    var score = [Double](repeating: 0, count: lines.count)
+    for s in stems {
+        let hits = lower.indices.filter { lower[$0].contains(s) }
+        for i in hits { score[i] += log(Double(lines.count + 1) / Double(hits.count)) } // Rare words say more.
+    }
+    var picked: [Int] = [], size = 0
+    for i in lines.indices.filter({ score[$0] > 0 }).sorted(by: { (score[$0], $1) > (score[$1], $0) }) {
+        if size > 5000 || picked.count == 25 { break }
+        picked.append(i); size += min(lines[i].count, 1200)
+    }
+    if picked.isEmpty { return String(whole.prefix(6000)) + "\n(none of those words are on the page)" }
+    return whole.prefix(600) + "\n--- best matches for \"\(words)\" ---\n" + picked.sorted().map { String(lines[$0].prefix(1200)) }.joined(separator: "\n")
+}
+
+/// Prints the front page once it has loaded. `from` is the address just opened, so an older tab isn't read by mistake.
+func readPage(words: String, from link: URL? = nil, previous: String = "") {
+    let deadline = Date().addingTimeInterval(link == nil ? 3 : 10)
+    var last = "", url = "", ready = false, steady = 0
+    while !ready, Date() < deadline {
+        RunLoop.current.run(until: Date().addingTimeInterval(0.15)) // Also lets macOS tell us which app is in front.
+        guard let web = webArea(frontWindow().root) else {
+            if link == nil, Date() > deadline.addingTimeInterval(-2) { break }
+            continue
+        }
+        url = address(web)
+        // Redirects change the address, so any new page counts.
+        if let link, url == previous ? url != link.absoluteString : !url.hasPrefix("http") { continue }
+        let text = pageText(web)
+        steady = text == last ? steady + 1 : 0
+        // Images and ads can load long after the words are there.
+        ready = !text.isEmpty && steady >= ((attribute(web, "AXLoaded") as? Bool ?? true) ? 1 : text.count > 500 ? 4 : .max)
+        last = text
+    }
+    let (app, root) = frontWindow()
+    setTarget(app)
+    print("App: \(app.localizedName ?? "?")  Window: \(attribute(root, kAXTitleAttribute) as? String ?? "")\(url.isEmpty ? "" : "  Address: \(url)")")
+    if link != nil, last.isEmpty { fail("The page did not load in time. Try lilyctl read in a moment.") }
+    if last.isEmpty { // Not a web page: gather the text of the window.
+        var parts: [String] = []
+        walk(root) { n in
+            if ["AXStaticText", "AXHeading", "AXTextArea"].contains(n.role) { parts.append(n.value.isEmpty ? n.label : n.value) }
+            return true
+        }
+        last = parts.joined(separator: "\n")
+    }
+    print(last.isEmpty ? "(nothing readable; try lilyctl shot)" : excerpt(last, words))
+}
+
 func script(_ source: String) {
     var error: NSDictionary?
     NSAppleScript(source: source)?.executeAndReturnError(&error)
@@ -284,10 +417,28 @@ case "ui":
     setTarget(r.app)
     print("App: \(r.app.localizedName ?? "?")  Window: \(r.title)")
     for n in r.nodes {
-        let value = n.value.isEmpty || n.value == n.label ? "" : " = \(n.value.prefix(120))"
+        let value = n.value.isEmpty || n.value == n.label ? "" : " = \(n.value.prefix(120).replacingOccurrences(of: "\n", with: " ⏎ "))"
         print("\(n.kind) \"\(n.label.prefix(90))\"\(value) \(Int(n.frame.midX)),\(Int(n.frame.midY))\(n.enabled ? "" : " disabled")")
     }
     if r.nodes.isEmpty { print("(nothing readable; try lilyctl shot)") }
+
+case "read":
+    needControl()
+    readPage(words: args.joined(separator: " "))
+
+case "web":
+    needControl()
+    let browser = args.first.flatMap { $0.lowercased().hasPrefix("http") ? nil : $0 }
+    if browser != nil { args.removeFirst() }
+    guard let link = args.first.flatMap({ URL(string: $0) }), ["http", "https"].contains(link.scheme?.lowercased() ?? ""), browser?.contains("/") != true
+    else { fail("lilyctl web ['Browser'] 'https://…' ['words to find']") }
+    let previous = webArea(frontWindow().root).map(address) ?? ""
+    let p = Process()
+    p.executableURL = URL(fileURLWithPath: "/usr/bin/open")
+    p.arguments = (browser.map { ["-a", $0] } ?? []) + [link.absoluteString]
+    try? p.run(); p.waitUntilExit()
+    if p.terminationStatus != 0 { fail("Could not open the link.") }
+    readPage(words: args.dropFirst().joined(separator: " "), from: link, previous: previous)
 
 case "press":
     needTarget()
@@ -344,25 +495,29 @@ case "type":
         requireDeleteConfirmation("this text looks like a delete command")
     }
     if text.contains("\n") { guardDeletion(key: kVK_Return) }
-    for (i, line) in text.components(separatedBy: "\n").enumerated() {
-        if i > 0 { press(kVK_Return) }
-        var chunk: [UniChar] = []
-        func flush() {
-            guard !chunk.isEmpty else { return }
-            for down in [true, false] {
-                let e = CGEvent(keyboardEventSource: nil, virtualKey: 0, keyDown: down)
-                e?.flags = []
-                e?.keyboardSetUnicodeString(stringLength: chunk.count, unicodeString: chunk)
-                post(e)
-            }
-            chunk = []
-        }
-        for ch in line { // Whole characters, so emoji are never cut in half.
-            if chunk.count + ch.utf16.count > 16 { flush() }
-            chunk += Array(ch.utf16)
-        }
-        flush()
+    let before = focusedText()
+    send(text)
+    // Quitting straight after the last key can lose it when the app is busy, so wait for the text to arrive.
+    guard let before, !(before.role == "AXTextField" && text.contains("\n")) else { usleep(80_000); print("Typed"); break }
+    func arrived(within seconds: Double) -> Bool {
+        let deadline = Date().addingTimeInterval(seconds)
+        repeat {
+            if let now = focusedText(), now.value == before.with(text) || now.value.hasPrefix(before.head + text) { return true } // Address bars add a suggestion.
+            usleep(20_000)
+        } while Date() < deadline
+        return false
     }
+    if arrived(within: 0.8) { print("Typed; all of it arrived"); break }
+    // Only the end is missing: type the rest, once.
+    if let now = focusedText(), let rest = before.missing(of: text, in: now.value) {
+        needTarget()
+        send(rest)
+        if arrived(within: 1) { print("Typed; all of it arrived"); break }
+    }
+    // Autocorrect and web forms change text too, so this isn't always a failure.
+    guard let after = focusedText() else { print("Typed"); break }
+    let now = after.value.replacingOccurrences(of: "\n", with: " ⏎ ")
+    print("Typed, but the field now reads: \"\(now.suffix(300))\". Check that this is right.")
 
 case "key":
     needTarget()
@@ -441,5 +596,5 @@ case "shot":
     print(path)
 
 default:
-    fail("Usage: lilyctl open|ui|press|click|drag|type|key|scroll|media|volume|dark|wait|shot")
+    fail("Usage: lilyctl open|web|read|ui|press|click|drag|type|key|scroll|media|volume|dark|wait|shot")
 }
