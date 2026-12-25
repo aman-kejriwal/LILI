@@ -1,10 +1,14 @@
 import AppKit
 import ApplicationServices
+import AVFoundation
+import Speech
 
 @MainActor final class Agent: ObservableObject {
     enum Phase { case idle, listening, working }
     struct Approval: Identifiable {
         let id: String, tool: String, input: [String: Any]
+        /// True when this might delete something, so only a click on this very card allows it.
+        @MainActor var mayDelete: Bool { !Policy.cannotDelete(tool: tool, input: input, shotFolder: Engine.shots.path) }
         var why: String { input["description"] as? String ?? "Use \(tool)" }
         var detail: String { input["command"] as? String ?? input["file_path"] as? String ?? "\(input)" }
     }
@@ -22,6 +26,15 @@ import ApplicationServices
     }
     @Published var keepsListening = UserDefaults.standard.bool(forKey: "keepsListening") {
         didSet { UserDefaults.standard.set(keepsListening, forKey: "keepsListening") }
+    }
+
+    /// The owner's answer to the question shown at every launch. Yes means no Allow cards until Lily quits,
+    /// except for anything that might delete files. Deliberately not saved: it covers sending and buying too.
+    @Published var askedAtStart = false
+    @Published var fullAccess = false {
+        didSet {
+            if fullAccess { allowWaiting() }
+        }
     }
 
     /// Lets the window give up keyboard focus so typed keys reach the user's app.
@@ -140,14 +153,46 @@ import ApplicationServices
         engine.answer(id: a.id, input: a.input, allow: allow)
         guard allow, restOfTask else { return }
         allowAll = true
-        approvals.forEach { engine.answer(id: $0.id, input: $0.input, allow: true) }
-        approvals = []
+        allowWaiting()
+    }
+
+    /// Lets through the waiting cards that can't delete anything.
+    private func allowWaiting() {
+        approvals.filter { !$0.mayDelete }.forEach { engine.answer(id: $0.id, input: $0.input, allow: true) }
+        approvals.removeAll { !$0.mayDelete }
     }
 
     func refreshPermissions() {
         let control = AXIsProcessTrusted(), see = CGPreflightScreenCaptureAccess()
         if control != canControl { canControl = control }
         if see != canSee { canSee = see }
+    }
+
+    func answerStart(allowEverything: Bool) {
+        askedAtStart = true
+        fullAccess = allowEverything
+        requestMissing()
+    }
+
+    /// Asks macOS for everything Lily uses that isn't allowed yet. macOS skips what was already answered.
+    private func requestMissing() {
+        SFSpeechRecognizer.requestAuthorization { @Sendable _ in
+            AVCaptureDevice.requestAccess(for: .audio) { @Sendable _ in
+                // For dark mode. This call waits for the answer, so it must stay off the main thread.
+                DispatchQueue.global().async {
+                    let open = Process()
+                    open.executableURL = URL(fileURLWithPath: "/usr/bin/open")
+                    open.arguments = ["-gjb", "com.apple.systemevents"]
+                    try? open.run(); open.waitUntilExit()
+                    let events = NSAppleEventDescriptor(bundleIdentifier: "com.apple.systemevents")
+                    _ = AEDeterminePermissionToAutomateTarget(events.aeDesc, typeWildCard, typeWildCard, true)
+                    DispatchQueue.main.async { MainActor.assumeIsolated {
+                        if !AXIsProcessTrusted() { self.requestControl() }
+                        if !CGPreflightScreenCaptureAccess() { self.requestSight() }
+                    } }
+                }
+            }
+        }
     }
 
     func requestControl() {
@@ -163,8 +208,10 @@ import ApplicationServices
         case .tool(let name): step = name
         case .approval(let id, let tool, let input):
             if stopping { engine.answer(id: id, input: input, allow: false) }
-            else if allowAll { engine.answer(id: id, input: input, allow: true) }
-            else { approvals.append(Approval(id: id, tool: tool, input: input)) }
+            else {
+                let a = Approval(id: id, tool: tool, input: input)
+                if allowAll || fullAccess, !a.mayDelete { engine.answer(id: id, input: input, allow: true) } else { approvals.append(a) }
+            }
         case .approvalCancelled(let id): approvals.removeAll { $0.id == id }
         case .finished(let text, let isError):
             guard phase == .working else { return }

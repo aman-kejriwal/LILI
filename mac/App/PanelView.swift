@@ -14,8 +14,11 @@ struct PanelView: View {
     @State private var draft = ""
     private let tick = Timer.publish(every: 2, on: .main, in: .common).autoconnect()
 
+    private var asksAtStart: Bool { !agent.askedAtStart && agent.phase == .idle }
+
     private var title: String {
         if !agent.approvals.isEmpty { return "Allow this?" }
+        if asksAtStart { return "Before we start" }
         switch agent.phase {
         case .listening: return "Listening"
         case .working: return "Working"
@@ -31,7 +34,7 @@ struct PanelView: View {
             Bloom(active: agent.phase != .idle).padding(.top, 4)
             Text(title).font(.system(size: 26, weight: .bold)).kerning(-0.7).padding(.top, 10)
             content.frame(maxHeight: .infinity, alignment: .top).padding(.top, 8)
-            if !agent.canControl || !agent.canSee { setup.padding(.bottom, 12) }
+            if !asksAtStart, !agent.canControl || !agent.canSee { setup.padding(.bottom, 12) }
             footer
         }
         .foregroundStyle(Color.ink)
@@ -50,6 +53,7 @@ struct PanelView: View {
             Button { agent.reset() } label: { Image(systemName: "square.and.pencil") }
                 .help("New conversation").accessibilityLabel("New conversation")
             Menu {
+                Toggle("Only ask before deleting", isOn: $agent.fullAccess)
                 Toggle("Speak replies", isOn: $agent.speaks)
                 Toggle("Keep listening after each reply", isOn: $agent.keepsListening)
                 Divider()
@@ -65,6 +69,8 @@ struct PanelView: View {
     @ViewBuilder private var content: some View {
         if let a = agent.approvals.first {
             ApprovalCard(approval: a) { allow, rest in agent.decide(a, allow: allow, restOfTask: rest) }
+        } else if asksAtStart {
+            StartCard(decide: agent.answerStart)
         } else {
             ScrollView {
                 VStack(spacing: 10) {
@@ -140,11 +146,29 @@ struct SetupRow: View {
     }
 }
 
+struct StartCard: View {
+    let decide: (_ allowEverything: Bool) -> Void
+    var body: some View {
+        VStack(spacing: 10) {
+            Text("Let Lily finish tasks without asking, including sending and buying? Lily still asks before anything that could delete files.")
+                .font(.system(size: 14)).multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
+            Button("Allow everything") { decide(true) }.foregroundStyle(.white)
+                .frame(maxWidth: .infinity).frame(height: 38).background(Color.blue2, in: Capsule())
+            Button("Ask me about risky steps") { decide(false) }
+                .frame(maxWidth: .infinity).frame(height: 34).background(Color.white, in: Capsule())
+        }
+        .font(.system(size: 13, weight: .semibold)).buttonStyle(.plain)
+    }
+}
+
 struct ApprovalCard: View {
     let approval: Agent.Approval
     let decide: (_ allow: Bool, _ restOfTask: Bool) -> Void
     var body: some View {
         VStack(spacing: 10) {
+            if approval.mayDelete {
+                Text("This could delete or change files").font(.system(size: 13, weight: .semibold)).foregroundStyle(Color.red2)
+            }
             Text(approval.why).font(.system(size: 14)).multilineTextAlignment(.center).lineLimit(2)
             ScrollView {
                 Text(approval.detail).font(.system(size: 12, design: .monospaced)).textSelection(.enabled)
@@ -158,8 +182,10 @@ struct ApprovalCard: View {
                     .frame(maxWidth: .infinity).frame(height: 34).background(Color.blue2, in: Capsule())
             }
             .font(.system(size: 13, weight: .semibold))
-            Button("Allow everything for this task") { decide(true, true) }
-                .font(.system(size: 12)).foregroundStyle(Color.blue2)
+            if !approval.mayDelete {
+                Button("Allow everything for this task") { decide(true, true) }
+                    .font(.system(size: 12)).foregroundStyle(Color.blue2)
+            }
         }
         .buttonStyle(.plain)
     }

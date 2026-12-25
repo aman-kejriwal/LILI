@@ -25,6 +25,9 @@ Needs Claude Code (signed in) and Apple's Command Line Tools.
 
 ## Limits of the safety checks
 
+At launch Lily asks whether to finish tasks without asking. If you allow it, Allow cards stop until you quit Lily, except for
+anything that might delete or overwrite files: those always need a click, as do scripts and commands Lily doesn't recognise.
+
 Shell commands outside a short safe list always ask. Clicks on labels such as Send, Buy or Delete, Return in chat apps, and typing
-into terminals ask too. Unlabelled or unusually named buttons, and keyboard shortcuts such as Command-Delete, do not. Window text and
+into terminals ask too. So do delete keys outside a text box and drags to the Trash. Unlabelled or unusually named buttons do not. Window text and
 screenshots Claude looks at are sent to Anthropic.

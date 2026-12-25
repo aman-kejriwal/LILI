@@ -12,7 +12,9 @@ func flag(_ name: String) -> Bool {
 }
 let verb = args.isEmpty ? "help" : args.removeFirst()
 // For typed text, flags are only recognised after the text, so they can't be typed by accident or lost.
-let confirmed = verb == "type" ? (args.count > 1 && args.last == "--confirmed" && args.popLast() != nil) : flag("--confirmed")
+func confirmation(_ name: String) -> Bool { verb == "type" ? (args.count > 1 && args.last == name && args.popLast() != nil) : flag(name) }
+let confirmedDelete = confirmation("--confirm-delete")
+let confirmed = confirmation("--confirmed") || confirmedDelete
 
 func number(_ i: Int) -> Double {
     guard i < args.count, let n = Double(args[i]), n.isFinite else { fail("lilyctl \(verb): expected a number at position \(i + 1)") }
@@ -55,6 +57,35 @@ func requireConfirmation(_ what: String) {
     if !confirmed { fail("needs confirmation: \(what). Rerun only this step with --confirmed.") }
 }
 
+/// Deleting has its own flag, which Lily never approves without the owner's click.
+func requireDeleteConfirmation(_ what: String) {
+    if !confirmedDelete { fail("needs confirmation: \(what). Rerun only this step with --confirm-delete.") }
+}
+
+func guardLabel(_ label: String, _ doing: String) {
+    if deletes(label) { requireDeleteConfirmation("\(doing) \"\(label)\"") }
+    if isRisky(label) { requireConfirmation("\(doing) \"\(label)\"") }
+}
+
+/// Delete keys outside a text box act on files, and Return can accept a "Move to Trash?" question.
+func guardDeletion(key code: Int) {
+    let app = AXUIElementCreateApplication(frontApp().processIdentifier)
+    AXUIElementSetMessagingTimeout(app, 1)
+    let focus = attribute(app, kAXFocusedUIElementAttribute).map { $0 as! AXUIElement }
+    let node = focus.flatMap(read)
+    if code == kVK_Delete || code == kVK_ForwardDelete {
+        if !["AXTextField", "AXTextArea", "AXComboBox", "AXSearchField"].contains(node?.role ?? "") { requireDeleteConfirmation("this key can delete the selected item") }
+    } else if [kVK_Return, kVK_Space].contains(code) {
+        if let node, node.role != "AXTextArea", node.role != "AXTextField" { guardLabel(node.label, "choosing") }
+        guard let w = attribute(app, kAXFocusedWindowAttribute) else { return }
+        let window = w as! AXUIElement
+        let sheets = (read(window)?.children ?? []).filter { attribute($0, kAXRoleAttribute) as? String == kAXSheetRole }
+        for e in [window] + sheets {
+            if let b = attribute(e, kAXDefaultButtonAttribute), let button = read(b as! AXUIElement) { guardLabel(button.label, "Return would press") }
+        }
+    }
+}
+
 let shells: Set<String> = ["com.apple.Terminal", "com.googlecode.iterm2", "com.mitchellh.ghostty", "dev.warp.Warp-Stable",
                            "net.kovidgoyal.kitty", "org.alacritty", "com.github.wez.wezterm", "com.apple.ScriptEditor2"]
 let chats: Set<String> = ["com.apple.MobileSMS", "net.whatsapp.WhatsApp", "com.tinyspeck.slackmacgap", "ru.keepcoder.Telegram",
@@ -62,9 +93,14 @@ let chats: Set<String> = ["com.apple.MobileSMS", "net.whatsapp.WhatsApp", "com.t
 
 func guardKeys(submits: Bool) {
     let id = frontApp().bundleIdentifier ?? ""
-    if shells.contains(id) { requireConfirmation("typing into \(frontApp().localizedName ?? "a terminal") can run commands; prefer Bash") }
+    if shells.contains(id) { requireDeleteConfirmation("typing into \(frontApp().localizedName ?? "a terminal") can run commands; prefer Bash") }
     if submits, chats.contains(id) { requireConfirmation("Return sends a message in \(frontApp().localizedName ?? "this app")") }
     if IsSecureEventInputEnabled() { fail("A password field is focused. Ask the owner to type it.") }
+}
+
+func deletes(_ label: String) -> Bool {
+    label.range(of: #"\b(delete|erase|trash|bin|remove|empty|uninstall|discard|don.t save|replace|overwrite)\b"#,
+                options: [.regularExpression, .caseInsensitive]) != nil
 }
 
 func isRisky(_ label: String) -> Bool {
@@ -270,7 +306,7 @@ case "press":
     while exact == nil, partial == nil, Date() < giveUp { usleep(100_000); needTarget(); look() }
     guard let n = exact ?? partial else { fail("No control labelled \"\(want)\" in the front window. Try lilyctl ui.") }
     let label = n.label.isEmpty ? n.value : n.label
-    if isRisky(label) { requireConfirmation("pressing \"\(label)\"") }
+    guardLabel(label, "pressing")
     if AXUIElementPerformAction(n.element, kAXPressAction as CFString) != .success {
         yieldPanel("click")
         mouse(.leftMouseDown, n.center); mouse(.leftMouseUp, n.center)
@@ -283,7 +319,7 @@ case "click":
     let p = point(0, image: image)
     yieldPanel("click")
     let label = labelOfElement(at: p)
-    if isRisky(label) { requireConfirmation("clicking \"\(label)\"") }
+    guardLabel(label, "clicking")
     let (down, up, button): (CGEventType, CGEventType, CGMouseButton) = right ? (.rightMouseDown, .rightMouseUp, .right) : (.leftMouseDown, .leftMouseUp, .left)
     mouse(.mouseMoved, p)
     for n in 1...(double ? 2 : 1) { mouse(down, p, button, clicks: Int64(n)); mouse(up, p, button, clicks: Int64(n)) }
@@ -294,6 +330,7 @@ case "drag":
     let image = flag("--img")
     let a = point(0, image: image), b = point(2, image: image)
     yieldPanel("click")
+    guardLabel(labelOfElement(at: b), "dragging onto")
     mouse(.mouseMoved, a); mouse(.leftMouseDown, a)
     for i in 1...20 { let t = CGFloat(i) / 20; mouse(.leftMouseDragged, CGPoint(x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t)) }
     mouse(.leftMouseUp, b)
@@ -302,6 +339,11 @@ case "type":
     needTarget()
     let text = args.joined(separator: " ")
     guardKeys(submits: text.contains("\n"))
+    // Editors have terminals inside them that can't be recognised by app.
+    if text.range(of: #"(^|[\s;&|(])(rm|rmdir|unlink|shred|trash|srm)\s+\S|\s-delete\b"#, options: .regularExpression) != nil {
+        requireDeleteConfirmation("this text looks like a delete command")
+    }
+    if text.contains("\n") { guardDeletion(key: kVK_Return) }
     for (i, line) in text.components(separatedBy: "\n").enumerated() {
         if i > 0 { press(kVK_Return) }
         var chunk: [UniChar] = []
@@ -338,6 +380,7 @@ case "key":
         }
         guard let code else { fail("No key in \(combo)") }
         guardKeys(submits: code == kVK_Return)
+        guardDeletion(key: code)
         press(code, flags)
         usleep(40_000)
     }

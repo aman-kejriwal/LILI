@@ -21,6 +21,43 @@ enum Policy {
         }
     }
 
+    /// Whether a call is known not to delete or overwrite files. Even "Allow everything" only covers these;
+    /// scripts, unknown commands and anything unclear still need the owner's click.
+    static func cannotDelete(tool: String, input: [String: Any], shotFolder: String) -> Bool {
+        if isSafe(tool: tool, input: input, shotFolder: shotFolder) || tool == "Read" { return true }
+        guard tool == "Bash", input["dangerouslyDisableSandbox"] as? Bool != true, let command = input["command"] as? String else { return false }
+        // Throwing error messages away is common and harmless.
+        let plain = command.replacingOccurrences(of: #"(?<= )2>(/dev/null|&1)(?=$|[ ;|\n])"#, with: "", options: .regularExpression)
+        guard let parts = split(plain), !parts.isEmpty else { return false }
+        return parts.allSatisfy { isSafe(words: $0) || cannotDelete(words: $0) }
+    }
+
+    private static let keepsFiles: Set<String> = ["cat", "head", "tail", "grep", "wc", "cut", "tr", "stat", "mdls", "which", "ps", "cd", "mkdir", "touch"]
+    private static let documents: Set<String> = ["pdf", "txt", "md", "csv", "png", "jpg", "jpeg", "heic", "gif", "mp3", "m4a", "mp4", "mov",
+                                                 "doc", "docx", "xls", "xlsx", "ppt", "pptx", "pages", "numbers", "key"]
+
+    private static func cannotDelete(words: [String]) -> Bool {
+        let args = Array(words.dropFirst())
+        switch words[0] {
+        case "lilyctl": return !args.contains("--confirm-delete")
+        case "curl": return args.allSatisfy { ["-s", "-S", "-L", "-sS", "-sL", "-sSL"].contains($0) || $0.hasPrefix("https://") }
+        case "osascript":
+            return args.count == 2 && args[0] == "-e" && args[1].range(
+                of: #"^(tell application "[^"]+" to (quit|activate|play|pause|playpause|next track|previous track)|quit app "[^"]+"|(get|set) volume [a-z0-9 ]+)$"#,
+                options: .regularExpression) != nil
+        case "open":
+            // Documents and folders. Other files can be programs.
+            return !args.isEmpty && args.allSatisfy {
+                let path = ($0 as NSString).expandingTildeInPath
+                var folder: ObjCBool = false
+                let exists = FileManager.default.fileExists(atPath: path, isDirectory: &folder)
+                let kind = (path as NSString).pathExtension.lowercased()
+                return !$0.hasPrefix("-") && exists && (documents.contains(kind) || folder.boolValue && kind.isEmpty)
+            }
+        default: return keepsFiles.contains(words[0])
+        }
+    }
+
     private static let harmless: Set<String> = [
         "ls", "mdfind", "date", "cal", "pwd", "echo", "whoami", "sw_vers", "uptime", "df", "du", "sleep",
     ]
@@ -28,7 +65,7 @@ enum Policy {
     private static func isSafe(words: [String]) -> Bool {
         guard let name = words.first else { return false }
         let args = Array(words.dropFirst())
-        if name == "lilyctl" { return !args.contains("--confirmed") }
+        if name == "lilyctl" { return !args.contains("--confirmed") && !args.contains("--confirm-delete") }
         if name == "date" { return args.allSatisfy { $0.hasPrefix("+") } }
         if name == "pmset" { return args.first == "-g" }
         if name == "open" { return isSafeOpen(args) }

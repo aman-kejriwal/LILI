@@ -19,6 +19,16 @@ import Foundation
                   "lilyctl press Send --conf\"irmed\"", "pmset sleepnow", "osascript -e 'beep'", "ls <(rm x)",
                   "echo 'unterminated", "", "find . -delete", "cat ~/.ssh/id_rsa", "lilyctl press Send {--confirmed,x}",
                   "lilyctl press Send $'--confirmed'"] { check(false, c) }
+        func keeps(_ c: String) -> Bool { Policy.cannotDelete(tool: "Bash", input: ["command": c], shotFolder: shots) }
+        for c in ["lilyctl press 'Send' --confirmed", "pmset -g batt | head -2", "curl -s https://example.com | grep hi", "cat ~/a.txt 2>/dev/null",
+                  "osascript -e 'tell application \"Notes\" to quit'", "mkdir ~/new"] where !keeps(c) { failed += 1; print("FAIL should run: \(c)") }
+        for c in ["rm a", "rm -rf ~/x", "/bin/rm a", "sudo rm a", "ls; rm a", "ls\nrm a", "rmdir x", "unlink x", "find . -delete", "mv a b", "cp a b", "trash a",
+                  "bash x.sh", "python3 -c 'x'", "osascript -e 'tell application \"Finder\" to delete file \"a\"'", "osascript -e 'do shell script \"rm a\"'",
+                  "echo > a", "cat a > b", "echo $(rm a)", "eval 'rm a'", "xargs rm", "env rm a", "git clean -fd", "curl -o a https://x.com", "ls 2>/dev/nullx",
+                  "lilyctl press 'Delete' --confirm-delete", "lilyctl key cmd+delete '--confirm-delete'", "open ~/evil.command", "echo a | tee b"]
+        where keeps(c) { failed += 1; print("FAIL might delete, must ask: \(c)") }
+        if Policy.isSafe(tool: "Bash", input: ["command": "lilyctl press Delete --confirm-delete"], shotFolder: shots)
+            || Policy.cannotDelete(tool: "Write", input: [:], shotFolder: shots) { failed += 1; print("FAIL confirm-delete") }
         func read(_ p: String) -> Bool { Policy.isSafe(tool: "Read", input: ["file_path": p], shotFolder: shots) }
         if !read("/tmp/shots/a.jpg") || read("/tmp/shots/../x.jpg") || read("/etc/passwd") { failed += 1; print("FAIL Read") }
         if Policy.isSafe(tool: "Write", input: [:], shotFolder: shots) { failed += 1; print("FAIL Write") }
