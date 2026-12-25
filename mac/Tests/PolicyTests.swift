@@ -39,6 +39,14 @@ import Foundation
         where keeps(c) { failed += 1; print("FAIL might delete, must ask: \(c)") }
         if Policy.isSafe(tool: "Bash", input: ["command": "lilyctl press Delete --confirm-delete"], shotFolder: shots)
             || Policy.cannotDelete(tool: "Write", input: [:], shotFolder: shots) { failed += 1; print("FAIL confirm-delete") }
+        let t = NSTemporaryDirectory() + "lily-preview-test"
+        try? FileManager.default.createDirectory(atPath: t, withIntermediateDirectories: true)
+        for (n, text) in [("a", "same"), ("b", "same"), ("c", "taxi")] { try? text.write(toFile: "\(t)/\(n)", atomically: true, encoding: .utf8) }
+        for (c, want) in [("rm '/x/a b' /x/c", ["/x/a b", "/x/c"]), ("cd /x && rm -f a", ["/x/a"]), ("rm a", nil), ("rm /x/*", nil), ("ls", nil)] as [(String, [String]?)]
+        where DeletePreview.targets(c) != want { failed += 1; print("FAIL targets: \(c)") }
+        if !DeletePreview.describe(["\(t)/a"]).contains("stays in: b") || !DeletePreview.describe(["\(t)/c"]).contains("No identical")
+            || !DeletePreview.describe(["\(t)/a", "\(t)/b"]).contains("No identical") || !DeletePreview.describe(["\(t)/c"]).contains("taxi") { failed += 1; print("FAIL preview") }
+        for n in ["a", "b", "c"] { try? FileManager.default.removeItem(atPath: "\(t)/\(n)") }
         func read(_ p: String) -> Bool { Policy.isSafe(tool: "Read", input: ["file_path": p], shotFolder: shots) }
         if !read("/tmp/shots/a.jpg") || read("/tmp/shots/../x.jpg") || read("/etc/passwd") { failed += 1; print("FAIL Read") }
         if Policy.isSafe(tool: "Write", input: [:], shotFolder: shots) { failed += 1; print("FAIL Write") }

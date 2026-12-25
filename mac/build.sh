@@ -9,7 +9,7 @@ mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources" build/AppIcon.iconset
 
 swiftc "${FLAGS[@]}" App/*.swift -o "$APP/Contents/MacOS/Lily" & a=$!
 swiftc "${FLAGS[@]}" Helper/main.swift -o "$APP/Contents/MacOS/lilyctl" & b=$!
-swiftc -swift-version 5 App/Policy.swift App/Instant.swift Tests/PolicyTests.swift -o build/policy-tests & c=$!
+swiftc -swift-version 5 App/Policy.swift App/Instant.swift App/DeletePreview.swift Tests/PolicyTests.swift -o build/policy-tests & c=$!
 wait $a; wait $b; wait $c
 build/policy-tests
 

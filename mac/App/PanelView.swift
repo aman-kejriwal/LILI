@@ -169,12 +169,16 @@ struct ApprovalCard: View {
             if approval.mayDelete {
                 Text("This could delete or change files").font(.system(size: 13, weight: .semibold)).foregroundStyle(Color.red2)
             }
-            Text(approval.why).font(.system(size: 14)).multilineTextAlignment(.center).lineLimit(2)
+            Text(approval.why).font(.system(size: 14)).multilineTextAlignment(.center).lineLimit(approval.preview == nil ? 2 : 1)
             ScrollView {
+                if let preview = approval.preview {
+                    Text(preview).font(.system(size: 12)).textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading).padding([.horizontal, .top], 10)
+                }
                 Text(approval.detail).font(.system(size: 12, design: .monospaced)).textSelection(.enabled)
                     .frame(maxWidth: .infinity, alignment: .leading).padding(10)
             }
-            .frame(maxHeight: 90).background(Color.white, in: RoundedRectangle(cornerRadius: 12))
+            .frame(maxHeight: approval.preview == nil ? 90 : 120).background(Color.white, in: RoundedRectangle(cornerRadius: 12))
             HStack(spacing: 10) {
                 Button("Don't allow") { decide(false, false) }
                     .frame(maxWidth: .infinity).frame(height: 34).background(Color.white, in: Capsule())

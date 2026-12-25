@@ -34,7 +34,7 @@ enum Policy {
     }
 
     // None of these can write a file, whatever arguments they get.
-    private static let readers: Set<String> = ["cat", "head", "tail", "grep", "wc", "ls", "echo", "stat", "cd"]
+    private static let readers: Set<String> = ["cat", "head", "tail", "grep", "wc", "ls", "echo", "stat", "cd", "cmp"]
 
     /// Allows `for f in folder/*; do cat "$f"; done`. A `*` or `$f` could stand for anything, so only readers may use them.
     private static func onlyReads(_ command: String) -> Bool {

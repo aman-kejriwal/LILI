@@ -414,6 +414,19 @@ case "open":
     guard let name = args.first else { fail("lilyctl open 'App'") }
     print("\(openApp(name).localizedName ?? name) is in front")
 
+case "sum":
+    var total = Decimal(0), seen: [Decimal: [String]] = [:]
+    guard !args.isEmpty else { fail("lilyctl sum 'receipt 1=450' 'receipt 2=99.5'") }
+    for a in args {
+        guard let i = a.lastIndex(of: "="), let n = Decimal(string: a[a.index(after: i)...].filter { $0 != "," && $0 != " " }, locale: Locale(identifier: "en_US")),
+              a[a.index(after: i)...].range(of: #"^ *-?[0-9][0-9,]*(\.[0-9]+)? *$"#, options: .regularExpression) != nil
+        else { fail("Not an amount: \(a). Use 'name=123.45'.") }
+        total += n; seen[n, default: []].append(String(a[..<i]))
+        print("\(a[..<i]): \(n)")
+    }
+    print("Total of \(args.count): \(total)")
+    for (n, who) in seen where who.count > 1 { print("Check: \(who.joined(separator: " and ")) are both \(n). If they are the same bill, count it once.") }
+
 case "calc":
     needControl()
     // Calculator ignores typed × and ÷, and thousands separators.
@@ -667,5 +680,5 @@ case "shot":
     print(path)
 
 default:
-    fail("Usage: lilyctl open|calc|web|read|ui|press|click|drag|type|key|scroll|media|volume|dark|wait|shot")
+    fail("Usage: lilyctl open|calc|sum|web|read|ui|press|click|drag|type|key|scroll|media|volume|dark|wait|shot")
 }

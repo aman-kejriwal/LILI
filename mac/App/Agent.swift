@@ -9,6 +9,13 @@ import Speech
         let id: String, tool: String, input: [String: Any]
         /// True when this might delete something, so only a click on this very card allows it.
         @MainActor var mayDelete: Bool { !Policy.cannotDelete(tool: tool, input: input, shotFolder: Engine.shots.path) }
+        /// What a removal would take away, read from the disk rather than from Claude.
+        let preview: String?
+        init(id: String, tool: String, input: [String: Any]) {
+            self.id = id; self.tool = tool; self.input = input
+            let command = input["command"] as? String ?? ""
+            preview = DeletePreview.isRemoval(command) ? DeletePreview.targets(command).map(DeletePreview.describe) ?? "Lily can't tell what this would delete." : nil
+        }
         var why: String { input["description"] as? String ?? "Use \(tool)" }
         var detail: String { input["command"] as? String ?? input["file_path"] as? String ?? "\(input)" }
     }
