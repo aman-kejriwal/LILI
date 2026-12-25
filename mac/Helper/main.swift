@@ -240,7 +240,28 @@ func press(_ code: Int, _ flags: CGEventFlags = []) {
     }
 }
 
-func send(_ text: String) {
+/// Opens or focuses an app and waits until it is in front.
+func openApp(_ name: String) -> NSRunningApplication {
+    if name.contains("/") { fail("lilyctl open takes an app name. Use open for links.") }
+    let p = Process()
+    p.executableURL = URL(fileURLWithPath: "/usr/bin/open"); p.arguments = ["-a", name]
+    try? p.run(); p.waitUntilExit()
+    if p.terminationStatus != 0 { fail("Could not open \(name).") }
+    let want = name.lowercased().replacingOccurrences(of: ".app", with: "")
+    let deadline = Date().addingTimeInterval(5)
+    while Date() < deadline {
+        RunLoop.current.run(until: Date().addingTimeInterval(0.02))
+        if let app = NSWorkspace.shared.frontmostApplication, app.isFinishedLaunching,
+           (app.localizedName ?? "").lowercased().contains(want) || app.bundleURL?.lastPathComponent.lowercased().hasPrefix(want) == true {
+            setTarget(app)
+            return app
+        }
+    }
+    fail("Opened \(name), but \(NSWorkspace.shared.frontmostApplication?.localizedName ?? "another app") is still in front.")
+}
+
+/// `together` is how many characters go in one key event. Text boxes take several; other views, like Calculator, only read the first.
+func send(_ text: String, together: Int = 16) {
     for (i, line) in text.components(separatedBy: "\n").enumerated() {
         if i > 0 { press(kVK_Return) }
         var chunk: [UniChar] = []
@@ -255,7 +276,7 @@ func send(_ text: String) {
             chunk = []
         }
         for ch in line { // Whole characters, so emoji are never cut in half.
-            if chunk.count + ch.utf16.count > 16 { flush() }
+            if chunk.count + ch.utf16.count > together { flush() }
             chunk += Array(ch.utf16)
         }
         flush()
@@ -391,22 +412,72 @@ func point(_ i: Int, image: Bool) -> CGPoint {
 switch verb {
 case "open":
     guard let name = args.first else { fail("lilyctl open 'App'") }
-    if name.contains("/") { fail("lilyctl open takes an app name. Use open for links.") }
-    let p = Process()
-    p.executableURL = URL(fileURLWithPath: "/usr/bin/open"); p.arguments = ["-a", name]
-    try? p.run(); p.waitUntilExit()
-    if p.terminationStatus != 0 { fail("Could not open \(name).") }
-    let want = name.lowercased().replacingOccurrences(of: ".app", with: "")
-    let deadline = Date().addingTimeInterval(5)
-    while Date() < deadline {
-        RunLoop.current.run(until: Date().addingTimeInterval(0.02))
-        if let app = NSWorkspace.shared.frontmostApplication, app.isFinishedLaunching,
-           (app.localizedName ?? "").lowercased().contains(want) || app.bundleURL?.lastPathComponent.lowercased().hasPrefix(want) == true {
-            setTarget(app)
-            print("\(app.localizedName ?? name) is in front"); exit(0)
+    print("\(openApp(name).localizedName ?? name) is in front")
+
+case "calc":
+    needControl()
+    // Calculator ignores typed × and ÷, and thousands separators.
+    let sum = [("×", "*"), ("÷", "/"), ("−", "-"), (",", ""), (" ", "")].reduce(args.joined()) { $0.replacingOccurrences(of: $1.0, with: $1.1) }
+    guard sum.range(of: #"^[0-9.()+*/%-]+$"#, options: .regularExpression) != nil else { fail("lilyctl calc '(12.5+3)*4' takes numbers and + - * / % ( ) only.") }
+    _ = openApp("Calculator")
+    func display() -> (sum: String, result: String) {
+        var r = (sum: "", result: "")
+        walk(frontWindow().root) { n in
+            if n.role == "AXStaticText", n.label == "Last Expression" { r.sum = n.value }
+            if n.role == "AXStaticText", n.label == "Edit field" { r.result = n.value }
+            return true
         }
+        return r
     }
-    fail("Opened \(name), but \(NSWorkspace.shared.frontmostApplication?.localizedName ?? "another app") is still in front.")
+    /// Calculator describes some numbers in words, such as "negative zero point one".
+    func digits(_ t: String) -> String {
+        let speller = NumberFormatter()
+        speller.numberStyle = .spellOut; speller.locale = Locale(identifier: "en_US")
+        var out = "", words: [String] = []
+        func flush() {
+            guard !words.isEmpty else { return }
+            // The formatter only understands "sixty-four" with its hyphen.
+            let phrase = words.joined(separator: " ").replacingOccurrences(
+                of: #"\b(twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety) (?=(one|two|three|four|five|six|seven|eight|nine)\b)"#,
+                with: "$1-", options: .regularExpression)
+            out += speller.number(from: phrase).map { String(format: "%.12g", $0.doubleValue) } ?? phrase
+            words = []
+        }
+        for w in t.lowercased().replacingOccurrences(of: ",", with: "").split(separator: " ").map(String.init) {
+            if w == "negative" || w == "minus" { flush(); out += "-" }
+            else if w.first?.isLetter == true { words.append(w) }
+            else { flush(); out += w }
+        }
+        flush()
+        return out
+    }
+    /// One spelling for a sum, so "0.10 × 2" and "zero point one * 2" compare equal.
+    func symbols(_ t: String) -> String {
+        let plain = digits(t).replacingOccurrences(of: "×", with: "*").replacingOccurrences(of: "÷", with: "/")
+            .replacingOccurrences(of: "−", with: "-").filter { "0123456789.()+*/%-".contains($0) }
+        var out = "", number = ""
+        func flush() { if !number.isEmpty { out += Double(number).map { "\($0)" } ?? number; number = "" } }
+        for c in plain { if c.isNumber || c == "." { number.append(c) } else { flush(); out.append(c) } }
+        flush()
+        return out
+    }
+    func waitFor(_ done: () -> Bool) -> Bool {
+        let deadline = Date().addingTimeInterval(1.5)
+        repeat { if done() { return true }; usleep(50_000) } while Date() < deadline
+        return false
+    }
+    for _ in 1...2 {
+        needTarget()
+        press(kVK_Escape); press(kVK_Escape) // Clears the old sum.
+        guard waitFor({ ["", "0.0"].contains(symbols(display().result)) }) else { continue }
+        send(sum, together: 1)
+        // Only press Return once the whole sum is on the display.
+        guard waitFor({ symbols(display().result) == symbols(sum) }) else { continue }
+        needTarget()
+        press(kVK_Return)
+        if waitFor({ symbols(display().sum) == symbols(sum) }) { print("Calculator shows \(digits(display().result)) for \(sum)"); exit(0) }
+    }
+    fail("Calculator did not take the sum; it shows \"\(display().result)\". Use lilyctl ui and press its buttons.")
 
 case "ui":
     needControl()
@@ -496,7 +567,7 @@ case "type":
     }
     if text.contains("\n") { guardDeletion(key: kVK_Return) }
     let before = focusedText()
-    send(text)
+    send(text, together: before == nil ? 1 : 16)
     // Quitting straight after the last key can lose it when the app is busy, so wait for the text to arrive.
     guard let before, !(before.role == "AXTextField" && text.contains("\n")) else { usleep(80_000); print("Typed"); break }
     func arrived(within seconds: Double) -> Bool {
@@ -596,5 +667,5 @@ case "shot":
     print(path)
 
 default:
-    fail("Usage: lilyctl open|web|read|ui|press|click|drag|type|key|scroll|media|volume|dark|wait|shot")
+    fail("Usage: lilyctl open|calc|web|read|ui|press|click|drag|type|key|scroll|media|volume|dark|wait|shot")
 }

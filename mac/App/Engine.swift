@@ -194,6 +194,7 @@ enum Prompt {
     The `lilyctl` command controls the Mac:
       lilyctl open 'App'               open or focus an app and wait until it is in front
       open 'https://…'             open a web link (prefer a direct search or deep link to clicking through a site)
+      lilyctl calc '(12.5+3)*4'        work out a sum in Calculator, leave it showing and print the result
       lilyctl web 'https://…' 'words'    open a link, wait for it to load and print the parts of the page about those words
       lilyctl web 'Safari' 'https://…'   the same in a chosen browser; without words it prints the start of the page
       lilyctl read 'words'             print text of the page already in front, even parts scrolled out of view
