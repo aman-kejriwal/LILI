@@ -5,6 +5,7 @@ import com.example.skydive.auth.GlideAccount
 import com.example.skydive.data.GlideDiagnostics
 import com.example.skydive.data.ReplyInbox
 import com.example.skydive.data.SkydivePreferences
+import com.example.skydive.lily.LilyAgent
 import com.example.skydive.live.GlideLive
 
 class SkydiveApp : Application() {
@@ -17,6 +18,9 @@ class SkydiveApp : Application() {
     lateinit var diagnostics: GlideDiagnostics
         private set
     lateinit var live: GlideLive
+        private set
+
+    lateinit var lily: LilyAgent
         private set
 
     override fun onCreate() {
@@ -32,5 +36,6 @@ class SkydiveApp : Application() {
             inbox = inbox,
             diagnostics = diagnostics,
         )
+        lily = LilyAgent(this, skydiveIsLive = { live.state.value.active })
     }
 }

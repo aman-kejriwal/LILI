@@ -6,10 +6,13 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.ComponentName
 import android.content.Context
+import android.graphics.Bitmap
 import android.graphics.Path
+import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
 import android.text.TextUtils
+import android.view.Display
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -87,6 +90,37 @@ class SkydiveAccessibilityService : AccessibilityService() {
         val stroke = GestureDescription.StrokeDescription(path, 0L, 65L)
         val gesture = GestureDescription.Builder().addStroke(stroke).build()
         return dispatchGestureAwait(gesture)
+    }
+
+    /** Taps a point given in screen pixels. */
+    suspend fun tapAt(x: Float, y: Float): Boolean {
+        val path = Path().apply { moveTo(x.coerceAtLeast(0f), y.coerceAtLeast(0f)) }
+        return dispatchGestureAwait(
+            GestureDescription.Builder().addStroke(GestureDescription.StrokeDescription(path, 0L, 65L)).build(),
+        )
+    }
+
+    /** The whole screen, or null if the app in front blocks it or Android is older than 11. */
+    suspend fun screenshot(): Bitmap? {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return null
+        return suspendCancellableCoroutine { cont ->
+            takeScreenshot(
+                Display.DEFAULT_DISPLAY,
+                mainExecutor,
+                object : TakeScreenshotCallback {
+                    override fun onSuccess(result: ScreenshotResult) {
+                        val copy = result.hardwareBuffer.use { buffer ->
+                            Bitmap.wrapHardwareBuffer(buffer, result.colorSpace)?.copy(Bitmap.Config.ARGB_8888, false)
+                        }
+                        if (cont.isActive) cont.resume(copy)
+                    }
+
+                    override fun onFailure(errorCode: Int) {
+                        if (cont.isActive) cont.resume(null)
+                    }
+                },
+            )
+        }
     }
 
     suspend fun dispatchSwipe(

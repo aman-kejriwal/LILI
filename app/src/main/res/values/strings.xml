@@ -1,5 +1,6 @@
 <resources>
     <string name="app_name">Skydive</string>
     <string name="accessibility_service_label">Skydive phone control</string>
-    <string name="accessibility_service_description">Lets Skydive perform taps, swipes, typing, and navigation commands from your voice session.</string>
+    <string name="accessibility_service_description">Lets Skydive perform taps, swipes, typing, and navigation commands from your voice session. Lily also uses it to read the screen, take screenshots when needed, and show its Allow cards.</string>
+    <string name="lily_name">Lily</string>
 </resources>

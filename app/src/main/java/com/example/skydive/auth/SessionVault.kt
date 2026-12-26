@@ -1,15 +1,8 @@
 package com.example.skydive.auth
 
 import android.content.Context
-import android.security.keystore.KeyGenParameterSpec
-import android.security.keystore.KeyProperties
 import org.json.JSONObject
 import java.io.File
-import java.security.KeyStore
-import javax.crypto.Cipher
-import javax.crypto.KeyGenerator
-import javax.crypto.SecretKey
-import javax.crypto.spec.GCMParameterSpec
 
 data class GlideSession(
     val access: String,
@@ -44,68 +37,17 @@ data class GlideSession(
  * stores it in noBackupFilesDir so it never leaves the device via backup.
  */
 class SessionVault(context: Context) {
-    private val file = File(context.noBackupFilesDir, "skydive_session.enc")
+    private val file = KeystoreFile(File(context.noBackupFilesDir, "skydive_session.enc"), "skydive_session_key_v1")
 
-    private fun getOrCreateKey(): SecretKey {
-        val ks = KeyStore.getInstance(KEYSTORE_PROVIDER).apply { load(null) }
-        val existing = ks.getKey(KEY_ALIAS, null) as? SecretKey
-        if (existing != null) return existing
-        val generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, KEYSTORE_PROVIDER)
-        val spec = KeyGenParameterSpec.Builder(
-            KEY_ALIAS,
-            KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT,
-        )
-            .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
-            .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
-            .setKeySize(256)
-            .build()
-        generator.init(spec)
-        return generator.generateKey()
+    fun read(): GlideSession? = try {
+        file.read()?.let { GlideSession.fromJson(JSONObject(it)) }
+    } catch (_: Exception) {
+        null
     }
 
-    fun read(): GlideSession? {
-        return try {
-            if (!file.exists()) return null
-            val bytes = file.readBytes()
-            if (bytes.size <= IV_SIZE + 1) return null
-            val iv = bytes.copyOfRange(0, IV_SIZE)
-            val ciphertext = bytes.copyOfRange(IV_SIZE, bytes.size)
-            val cipher = Cipher.getInstance(TRANSFORMATION)
-            cipher.init(Cipher.DECRYPT_MODE, getOrCreateKey(), GCMParameterSpec(TAG_BITS, iv))
-            val plaintext = cipher.doFinal(ciphertext).decodeToString()
-            GlideSession.fromJson(JSONObject(plaintext))
-        } catch (_: Exception) {
-            null
-        }
-    }
-
-    fun write(session: GlideSession) {
-        val cipher = Cipher.getInstance(TRANSFORMATION)
-        cipher.init(Cipher.ENCRYPT_MODE, getOrCreateKey())
-        val iv = cipher.iv
-        val ciphertext = cipher.doFinal(session.toJson().toString().encodeToByteArray())
-        val temp = File(file.parentFile, "${file.name}.tmp")
-        temp.outputStream().use { out ->
-            out.write(iv)
-            out.write(ciphertext)
-        }
-        if (!temp.renameTo(file)) {
-            temp.copyTo(file, overwrite = true)
-            temp.delete()
-        }
-    }
+    fun write(session: GlideSession) = file.write(session.toJson().toString())
 
     fun clear() {
-        if (file.exists() && !file.delete()) {
-            throw GlideException("Couldn't remove the saved sign-in.")
-        }
-    }
-
-    private companion object {
-        const val KEYSTORE_PROVIDER = "AndroidKeyStore"
-        const val KEY_ALIAS = "skydive_session_key_v1"
-        const val TRANSFORMATION = "AES/GCM/NoPadding"
-        const val IV_SIZE = 12
-        const val TAG_BITS = 128
+        if (!file.clear()) throw GlideException("Couldn't remove the saved sign-in.")
     }
 }
