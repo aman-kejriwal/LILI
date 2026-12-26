@@ -21,8 +21,14 @@ android {
 
     buildTypes {
         release {
-            optimization {
-                enable = false
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
+            // The debug key, so this installs over a debug build without losing the sign-in. A store release needs its own key.
+            signingConfig = signingConfigs.getByName("debug")
+            ndk {
+                // Phones only; the x86 libraries are for emulators.
+                abiFilters += listOf("arm64-v8a", "armeabi-v7a")
             }
         }
     }
