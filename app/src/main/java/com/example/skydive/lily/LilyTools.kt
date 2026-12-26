@@ -12,6 +12,7 @@ import android.media.AudioManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.SystemClock
 import android.provider.AlarmClock
 import android.provider.Telephony
 import android.util.Base64
@@ -40,6 +41,10 @@ class LilyTools(
     private var shotScale = 1f
     /** The app where the last thing Lily did was open a search. Its text field may have no name to tell what it is for. */
     private var searchOpenedIn: String? = null
+    private var actedMs = 0L
+    private var lookIsFresh = false
+    /** False while running a step whose resulting screen nobody will read. */
+    private var showsScreen = true
 
     private val service: SkydiveAccessibilityService
         get() = SkydiveAccessibilityService.instance ?: throw StepProblem("Phone control is off. The owner must turn it on in Accessibility settings.")
@@ -50,9 +55,19 @@ class LilyTools(
         return screen!!
     }
 
+    /** Waits until Lily's own panel has closed, so the owner's app is in front again. */
+    suspend fun panelGone() {
+        val start = System.currentTimeMillis()
+        while (waited(start) < 350 && runCatching { screen().panelShows() || screen().frontPackage() == null }.getOrDefault(true)) delay(30)
+    }
+
     fun frontApp(): String? = runCatching { screen().run { frontPackage()?.let(::appName) } }.getOrNull()
 
-    suspend fun run(name: String, input: Map<*, *>): StepResult {
+    suspend fun run(name: String, input: Map<*, *>): StepResult = run(name, input, showScreen = true)
+
+    /** With [showScreen] off, returns as soon as the step is carried out instead of waiting for the screen it leads to. */
+    suspend fun run(name: String, input: Map<*, *>, showScreen: Boolean): StepResult {
+        showsScreen = showScreen
         fun text(key: String) = input[key]?.toString()?.trim().orEmpty()
         fun number(key: String) = (input[key] as? Number)?.toInt() ?: text(key).toDoubleOrNull()?.toInt()
         fun yes(key: String) = input[key] == true || text(key) == "true"
@@ -62,6 +77,7 @@ class LilyTools(
             throw StepProblem("The phone is locked. Ask the owner to unlock it.")
         }
         if (name !in keepsSearchOpen) searchOpenedIn = null
+        if (name !in worksLocked) acting()
         return when (name) {
             "open_app" -> openApp(needed("name"))
             "open_settings" -> openSettings(needed("page"), text("app"))
@@ -101,49 +117,52 @@ class LilyTools(
         if (risk != Risk.SAFE && !ask(Approval(question, detail, risk))) {
             throw StepProblem("The owner declined this. Don't try another way; say what you left undone.")
         }
+        // The owner may have taken a while to answer.
+        acting()
+    }
+
+    /** Notes the moment just before Lily acts, so changes from then on can be told from earlier ones. */
+    private fun acting() {
+        actedMs = SystemClock.uptimeMillis()
+        // If something changed since the last look, that look can't show what this step does.
+        lookIsFresh = SkydiveAccessibilityService.instance?.let { it.lastChangeMs <= screen().lastReadMs } == true
     }
 
     /**
-     * Reads the screen once two looks in a row match, so a page that is still loading isn't taken for the finished one.
+     * Reads the screen once looks in a row match, so a page that is still loading isn't taken for the finished one.
      * With [before], also waits a little for something to differ from it. Gives up waiting on screens that never settle.
      */
     private suspend fun look(before: String? = null): String {
-        val start = System.currentTimeMillis()
-        var previous: String? = null
+        val start = SystemClock.uptimeMillis()
+        val settle = LilySettle(before, start)
         while (true) {
-            val seen = try { screen().read() } catch (e: StepProblem) { if (waited(start) > 8000) throw e else null }
+            val seen = try { screen().read() } catch (e: StepProblem) { if (SystemClock.uptimeMillis() - start > LilySettle.EMPTY_MS) throw e else null }
             if (seen != null) {
-                val now = screen().lastSeen
-                val settled = now == previous && !screen().lastWasEmpty
-                val changed = before == null || now != before || waited(start) > 2000
-                // A blank screen is almost always still loading, so it gets longer.
-                if (settled && changed || waited(start) > (if (screen().lastWasEmpty) 8000 else 4000)) return seen
-                previous = now
+                val changed = service.lastChangeMs.takeIf { lookIsFresh && it > actedMs }
+                val opened = service.lastWindowMs > actedMs
+                if (settle.done(screen().lastSeen, screen().lastWasEmpty, SystemClock.uptimeMillis(), changed, opened)) return seen
             }
-            delay(200)
+            delay(LOOK_AGAIN_MS)
         }
     }
 
     private fun waited(since: Long) = System.currentTimeMillis() - since
 
     /** Reports the screen a step led to, so Claude rarely needs a separate look. */
-    private suspend fun after(done: String): StepResult {
-        val before = screen().lastSeen
-        delay(250)
+    private suspend fun after(done: String, before: String? = screen().lastSeen): StepResult {
+        if (!showsScreen) return StepResult(done)
         val seen = try { look(before) } catch (e: StepProblem) { e.message }
         return StepResult("$done Screen now:\n$seen")
     }
 
     /** Like [after], but says so when a press seems to have done nothing, so the model doesn't report it as done. */
     private suspend fun afterPress(done: String): StepResult {
-        val before = withoutFocus(screen().lastSeen)
+        val before = LilySettle.withoutFocus(screen().lastSeen)
         val result = after(done)
-        if (withoutFocus(screen().lastSeen) != before) return result
+        if (LilySettle.withoutFocus(screen().lastSeen) != before) return result
         return StepResult("$done But nothing on the screen changed, so it may not have worked. Check another way before saying it is done.\n" +
             result.text.substringAfter('\n'))
     }
-
-    private fun withoutFocus(seen: String) = seen.replace(Regex(" \\(focused\\)|focused, |, focused"), "")
 
     private suspend fun readPage(find: String): StepResult {
         // Lets a page that is still loading finish.
@@ -187,10 +206,13 @@ class LilyTools(
         val (pkg, label) = findPackage(name) ?: throw StepProblem("No app called '$name' is installed.")
         val intent = context.packageManager.getLaunchIntentForPackage(pkg) ?: throw StepProblem("$label can't be opened.")
         service.startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        if (!showsScreen) return StepResult("Opened $label.")
         // A cold start can take a while to put its window up.
         val start = System.currentTimeMillis()
-        while (screen().frontPackage() != pkg && waited(start) < 5000) delay(100)
-        return after("Opened $label.")
+        while (screen().frontPackage() != pkg && waited(start) < 5000) delay(50)
+        delay(250)
+        // The app being in front is the change, so there is no other one to wait for.
+        return after("Opened $label.", before = null)
     }
 
     private suspend fun openLink(url: String): StepResult {
@@ -200,8 +222,14 @@ class LilyTools(
         val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url.trim()))
         // Other apps, such as WhatsApp, also answer text message links, and Android would stop to ask which one.
         if (url.trim().startsWith("smsto:", ignoreCase = true)) intent.setPackage(Telephony.Sms.getDefaultSmsPackage(context))
+        val front = screen().frontPackage()
         start(intent, "No app can open that link.")
-        delay(1000)
+        if (showsScreen) {
+            // Pages load over the internet, so they get the full time. The dialler, messages and email are ready once they are in front.
+            val local = url.trim().substringBefore(':').lowercase() in setOf("tel", "smsto", "mailto")
+            val start = System.currentTimeMillis()
+            while (waited(start) < 1000 && !(local && screen().frontPackage().let { it != null && it != front })) delay(50)
+        }
         return after("Opened the link.")
     }
 
@@ -216,9 +244,13 @@ class LilyTools(
         start(intent.addFlags(Intent.FLAG_ACTIVITY_CLEAR_TASK), "This phone can't open that page directly. Open the Settings app instead.")
         val settings = intent.resolveActivity(context.packageManager)?.packageName
         val start = System.currentTimeMillis()
-        while (settings != null && screen().frontPackage() != settings && waited(start) < 5000) delay(100)
-        delay(500)
-        return after("Opened the $page settings.")
+        while (settings != null && screen().frontPackage() != settings && waited(start) < 5000) delay(50)
+        // Until the new page's window is up, Settings can still show the page it had open.
+        val inFront = System.currentTimeMillis()
+        while (service.lastWindowMs <= actedMs && waited(inFront) < 500) delay(50)
+        if (service.lastWindowMs <= actedMs) return after("Opened the $page settings.")
+        delay(250)
+        return after("Opened the $page settings.", before = null)
     }
 
     private fun start(intent: Intent, problem: String) {
@@ -303,12 +335,18 @@ class LilyTools(
         while (!node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, set)) {
             // A search that is still sliding open swaps its field for a new one.
             if (searchOpenedIn == null || waited(start) > 2000) throw StepProblem("That field didn't accept the text.")
-            delay(200)
+            delay(100)
             screen().focusedField()?.takeIf { !it.isPassword }?.let { node = it }
         }
-        delay(200)
-        node.refresh()
-        if (text.isNotEmpty() && node.text?.toString().orEmpty().filterNot { it.isWhitespace() } != text.filterNot { it.isWhitespace() }) {
+        // Some fields take a moment to show the text, or tidy it up themselves.
+        val typed = System.currentTimeMillis()
+        fun shows(): Boolean {
+            node.refresh()
+            return text.isEmpty() || node.text?.toString().orEmpty().filterNot { it.isWhitespace() } == text.filterNot { it.isWhitespace() }
+        }
+        delay(if (enter) 200 else 50)
+        while (!shows() && waited(typed) < 200) delay(50)
+        if (!shows()) {
             return after("Typed it, but the field now shows “${node.text ?: ""}”, so check it.")
         }
         if (!enter) return after("Typed it.")
@@ -327,7 +365,7 @@ class LilyTools(
         if (screen().pressable(button)?.performAction(AccessibilityNodeInfo.ACTION_CLICK) != true) return null
         val start = System.currentTimeMillis()
         while (waited(start) < 2500) {
-            delay(150)
+            delay(50)
             screen().focusedField()?.let { searchOpenedIn = target.packageName; return it }
         }
         return null
@@ -422,7 +460,7 @@ class LilyTools(
                 .putExtra(AlarmClock.EXTRA_MESSAGE, label).putExtra(AlarmClock.EXTRA_SKIP_UI, true),
             "The clock app can't set timers for Lily.",
         )
-        delay(500)
+        if (showsScreen) delay(500)
         return StepResult("Asked the clock app for a $seconds second timer.")
     }
 
@@ -433,7 +471,7 @@ class LilyTools(
                 .putExtra(AlarmClock.EXTRA_MESSAGE, label).putExtra(AlarmClock.EXTRA_SKIP_UI, true),
             "The clock app can't set alarms for Lily.",
         )
-        delay(500)
+        if (showsScreen) delay(500)
         return StepResult("Asked the clock app for an alarm at %02d:%02d.".format(hour, minute))
     }
 
@@ -442,8 +480,10 @@ class LilyTools(
 
     companion object {
         private const val PAGE_CHARS = 9000
+        private const val LOOK_AGAIN_MS = 100L
 
-        private val worksLocked = setOf("volume", "media", "flashlight", "calculate", "date")
+        /** Steps that neither need nor change what is on screen. */
+        val worksLocked = setOf("volume", "media", "flashlight", "calculate", "date")
 
         private val keepsSearchOpen = setOf("press", "type_text", "read_screen", "screenshot", "wait", "calculate", "date", "read_page")
 

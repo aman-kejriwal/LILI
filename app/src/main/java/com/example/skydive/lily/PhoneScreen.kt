@@ -1,6 +1,7 @@
 package com.example.skydive.lily
 
 import android.graphics.Rect
+import android.os.SystemClock
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityWindowInfo
 import com.example.skydive.control.SkydiveAccessibilityService
@@ -21,6 +22,9 @@ class PhoneScreen(private val service: SkydiveAccessibilityService) {
         private set
     var lastWasEmpty = true
         private set
+    /** When the last [read] began, as SystemClock.uptimeMillis. */
+    var lastReadMs = 0L
+        private set
 
     /** The app window in front, never Lily's own. */
     private fun root(): AccessibilityNodeInfo? {
@@ -34,9 +38,13 @@ class PhoneScreen(private val service: SkydiveAccessibilityService) {
                 .firstNotNullOfOrNull { usable(it.root) }
     }
 
+    /** Whether Lily's own panel is still on screen. Her strip and cards are not application windows. */
+    fun panelShows() = service.windows.any { it.type == AccessibilityWindowInfo.TYPE_APPLICATION && it.root?.packageName == service.packageName }
+
     fun frontPackage(): String? = root()?.packageName?.toString()
 
     fun read(): String {
+        val began = SystemClock.uptimeMillis()
         val root = root() ?: throw StepProblem("Can't see any app on screen. Try again after a wait, or open the app.")
         // A text field keeps its number, so a form can be filled in one go. Other items can be reused for something else.
         val fields = items.entries.filter { it.value.node.isEditable }.associate { it.value.node to it.key }
@@ -70,6 +78,7 @@ class PhoneScreen(private val service: SkydiveAccessibilityService) {
         if (count >= MAX_ITEMS || lines.length > MAX_CHARS) lines.append("(more not shown; scroll to see it)\n")
         lastSeen = lines.replace(Regex("(?m)^\\[\\d+]"), "")
         lastWasEmpty = count == 0
+        lastReadMs = began
         return lines.toString()
     }
 

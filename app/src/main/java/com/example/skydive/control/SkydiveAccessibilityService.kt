@@ -34,6 +34,12 @@ class SkydiveAccessibilityService : AccessibilityService() {
     private var screenWidth = 1080
     private var screenHeight = 2392
 
+    /** When an app last changed something on screen, and last opened a window or dialog. SystemClock.uptimeMillis times. */
+    @Volatile var lastChangeMs = 0L
+        private set
+    @Volatile var lastWindowMs = 0L
+        private set
+
     override fun onServiceConnected() {
         super.onServiceConnected()
         instance = this
@@ -43,6 +49,11 @@ class SkydiveAccessibilityService : AccessibilityService() {
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         val pkg = event?.packageName?.toString() ?: return
+        // Lily's own strip and the status bar change all the time and say nothing about the app in front.
+        if (pkg != packageName && pkg != "com.android.systemui") {
+            lastChangeMs = event.eventTime
+            if (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) lastWindowMs = event.eventTime
+        }
         if (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
             _foregroundPackage.value = pkg
         }

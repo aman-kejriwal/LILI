@@ -12,6 +12,11 @@ data class LilyInstant(val steps: List<Step>) {
 
     val reply: String get() = steps.joinToString(", then ") { it.done } + "."
 
+    val usesScreen get() = steps.any { it.tool !in LilyTools.worksLocked }
+
+    /** Whether a later step works on the screen that step [i] leads to, and so has to wait for it. */
+    fun screenMattersAfter(i: Int) = steps.drop(i + 1).any { it.tool !in LilyTools.worksLocked }
+
     companion object {
         /** [findApp] turns a spoken name into the name of an installed app. */
         fun parse(text: String, findApp: (String) -> String?): LilyInstant? {

@@ -118,13 +118,13 @@ class LilyAgent(
     }
 
     private suspend fun carryOut(text: String): String {
-        // Lets Lily's own panel close, so the owner's app is in front again.
-        delay(350)
         var note: String? = null
-        LilyInstant.parse(text, tools::findApp)?.let { command ->
+        val instant = LilyInstant.parse(text, tools::findApp)
+        if (instant?.usesScreen != false) tools.panelGone()
+        instant?.let { command ->
             try {
-                command.steps.forEach { step ->
-                    tools.run(step.tool, step.input)
+                command.steps.forEachIndexed { i, step ->
+                    tools.run(step.tool, step.input, showScreen = command.screenMattersAfter(i))
                     untold += step.done
                 }
                 return command.reply

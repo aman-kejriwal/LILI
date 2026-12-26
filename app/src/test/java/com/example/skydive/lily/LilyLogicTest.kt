@@ -149,4 +149,39 @@ class LilyLogicTest {
         assertNull(LilyFind.around(page, "refund", 9000))
         assertTrue(LilyFind.around(page, "line", 200)!!.length < 300)
     }
+
+    /** Looks every 100 ms at what [screen] shows and returns when the look ended. */
+    private fun settles(before: String?, quietSince: (Long) -> Long?, newWindow: Boolean = false, empty: (Long) -> Boolean = { false }, screen: (Long) -> String): Long {
+        val settle = LilySettle(before, start = 0)
+        return (0L..10_000L step 100).first { settle.done(screen(it), empty(it), it, quietSince(it), newWindow) }
+    }
+
+    @Test fun endsEarlyOnlyAfterAChangeThatHasGoneQuiet() {
+        val pressed = { t: Long -> if (t < 100) "old" else "new" }
+        assertEquals(300L, settles("old", { t -> 100L.takeIf { t >= 100 } }, screen = pressed))
+        // Without word from Android, in a new window, or while changes keep coming, it takes the full time.
+        assertEquals(500L, settles("old", { null }, screen = pressed))
+        assertEquals(500L, settles("old", { 100L }, newWindow = true, screen = pressed))
+        assertEquals(500L, settles("old", { it }, screen = pressed))
+    }
+
+    @Test fun waitsForTheRealChange() {
+        // Focus moving alone doesn't end it early.
+        assertEquals(500L, settles("Name", { 0L }) { "Name (focused)" })
+        assertEquals(2100L, settles("old", { null }) { "old" })
+        // Never settles, or stays blank.
+        assertEquals(4100L, settles("old", { it }) { "frame $it" })
+        assertEquals(8100L, settles("old", { null }, empty = { true }) { "" })
+        assertEquals(1200L, settles(null, { null }, empty = { it < 1000 }) { t -> if (t < 1000) "" else "page" })
+    }
+
+    @Test fun onlyLaterStepsNeedTheScreen() {
+        assertFalse(parse("open youtube")!!.screenMattersAfter(0))
+        assertFalse(parse("open youtube and volume 30")!!.screenMattersAfter(0))
+        val both = parse("open youtube and scroll down")!!
+        assertTrue(both.screenMattersAfter(0))
+        assertFalse(both.screenMattersAfter(1))
+        assertFalse(parse("volume 30")!!.usesScreen)
+        assertTrue(parse("open youtube")!!.usesScreen)
+    }
 }
